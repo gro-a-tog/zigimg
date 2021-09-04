@@ -30,6 +30,7 @@ pub const WriteError = Error ||
 
 pub const Format = enum {
     bmp,
+    gif,
     jpg,
     pbm,
     pcx,
