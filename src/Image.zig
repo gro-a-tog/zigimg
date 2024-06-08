@@ -76,12 +76,12 @@ pub const Animation = struct {
     }
 };
 
-/// Format-independant image
-allocator: std.mem.Allocator = undefined,
+/// Format-independant image with bundled allocator
 width: usize = 0,
 height: usize = 0,
 pixels: color.PixelStorage = .{ .invalid = void{} },
 animation: Animation = .{},
+allocator: std.mem.Allocator = undefined, // Allocator needs to be last in order to be able to ptrCast to ImageUnmanaged
 
 const Image = @This();
 
