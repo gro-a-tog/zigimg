@@ -910,7 +910,7 @@ test "png: Official Test Suite" {
 
 // Useful to quickly test everything on full dir of images
 pub fn testWithDir(directory: []const u8, test_md5_signature: bool) !void {
-    var test_dir_opt = std.fs.cwd().openDir(directory, .{ .access_sub_paths = false, .no_follow = true, .iterate = true }) catch null;
+    var test_dir_opt = std.fs.cwd().openDir(directory, .{ .access_sub_paths = false, .follow_symlinks = false, .iterate = true }) catch null;
     if (test_dir_opt) |*test_dir| {
         defer test_dir.close();
         var it = test_dir.iterate();
@@ -1017,7 +1017,7 @@ fn writeTestData(dir: *std.fs.Dir, test_data_name: []const u8, result: *zigimg.c
 test "png: InfoProcessor on Png Test suite" {
     const directory = helpers.fixtures_path ++ "png/";
 
-    var test_dir_opt = std.fs.cwd().openDir(directory, .{ .access_sub_paths = false, .no_follow = true, .iterate = true }) catch null;
+    var test_dir_opt = std.fs.cwd().openDir(directory, .{ .access_sub_paths = false, .follow_symlinks = false, .iterate = true }) catch null;
     if (test_dir_opt) |*test_dir| {
         defer test_dir.close();
         var it = test_dir.iterate();
