@@ -4,11 +4,15 @@ const zigimg = @import("zigimg");
 const farbfeld = zigimg.formats.farbfeld;
 
 test "Farbfeld: Read yellow file" {
+    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    defer t_io.deinit();
+    const io = t_io.io();
+
     const yellow_file = try helpers.testOpenFile(helpers.fixtures_path ++ "farbfeld/yellow-1x1-semitransparent.png.ff");
     defer yellow_file.close();
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var yellow_read_stream = zigimg.io.ReadStream.initFile(yellow_file, read_buffer[0..]);
+    var yellow_read_stream = zigimg.io.ReadStream.initFile(yellow_file, io, read_buffer[0..]);
 
     var yellow_image = farbfeld.Farbfeld{};
     const yellow_pixels = try yellow_image.read(helpers.zigimg_test_allocator, &yellow_read_stream);
@@ -20,11 +24,15 @@ test "Farbfeld: Read yellow file" {
 }
 
 test "Farbfeld: read dragon file" {
+    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    defer t_io.deinit();
+    const io = t_io.io();
+
     const dragon_file = try helpers.testOpenFile(helpers.fixtures_path ++ "farbfeld/dragon.ff");
     defer dragon_file.close();
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var dragon_read_stream = zigimg.io.ReadStream.initFile(dragon_file, read_buffer[0..]);
+    var dragon_read_stream = zigimg.io.ReadStream.initFile(dragon_file, io, read_buffer[0..]);
 
     var dragon_image = farbfeld.Farbfeld{};
     const dragon_pixels = try dragon_image.read(helpers.zigimg_test_allocator, &dragon_read_stream);
@@ -36,11 +44,15 @@ test "Farbfeld: read dragon file" {
 }
 
 test "Farbfeld: invalid file format" {
+    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    defer t_io.deinit();
+    const io = t_io.io();
+
     const file = try helpers.testOpenFile(helpers.fixtures_path ++ "farbfeld/dragon.png");
     defer file.close();
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var read_stream = zigimg.io.ReadStream.initFile(file, read_buffer[0..]);
+    var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
 
     var farbfeld_image = farbfeld.Farbfeld{};
     const image_error = farbfeld_image.read(helpers.zigimg_test_allocator, &read_stream);
@@ -49,11 +61,15 @@ test "Farbfeld: invalid file format" {
 }
 
 test "Farbfeld: read writeImage output" {
+    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    defer t_io.deinit();
+    const io = t_io.io();
+
     const source_file = try helpers.testOpenFile(helpers.fixtures_path ++ "farbfeld/yellow-1x1-semitransparent.png.ff");
     defer source_file.close();
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var source_read_stream = zigimg.io.ReadStream.initFile(source_file, read_buffer[0..]);
+    var source_read_stream = zigimg.io.ReadStream.initFile(source_file, io, read_buffer[0..]);
 
     var source_image: farbfeld.Farbfeld = .{};
     const source_pixels = try source_image.read(helpers.zigimg_test_allocator, &source_read_stream);

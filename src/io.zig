@@ -17,9 +17,9 @@ pub const ReadStream = union(enum) {
         };
     }
 
-    pub fn initFile(file: std.fs.File, buffer: []u8) ReadStream {
+    pub fn initFile(file: std.fs.File, io: std.Io, buffer: []u8) ReadStream {
         return .{
-            .file = file.reader(buffer),
+            .file = file.reader(io, buffer),
         };
     }
 

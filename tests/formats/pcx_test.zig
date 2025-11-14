@@ -6,11 +6,15 @@ const zigimg = @import("zigimg");
 const toU8 = zigimg.color.ScaleValue(u8);
 
 test "PCX indexed1 (linear)" {
+    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    defer t_io.deinit();
+    const io = t_io.io();
+
     const file = try helpers.testOpenFile(helpers.fixtures_path ++ "pcx/test-bpp1.pcx");
     defer file.close();
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var read_stream = zigimg.io.ReadStream.initFile(file, read_buffer[0..]);
+    var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
 
     var pcx_file = pcx.PCX{};
 
@@ -44,11 +48,15 @@ test "PCX indexed1 (linear)" {
 }
 
 test "PCX indexed4 (linear)" {
+    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    defer t_io.deinit();
+    const io = t_io.io();
+
     const file = try helpers.testOpenFile(helpers.fixtures_path ++ "pcx/test-bpp4.pcx");
     defer file.close();
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var read_stream = zigimg.io.ReadStream.initFile(file, read_buffer[0..]);
+    var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
 
     var pcx_file = pcx.PCX{};
 
@@ -83,11 +91,15 @@ test "PCX indexed4 (linear)" {
 }
 
 test "PCX indexed8 (linear)" {
+    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    defer t_io.deinit();
+    const io = t_io.io();
+
     const file = try helpers.testOpenFile(helpers.fixtures_path ++ "pcx/test-bpp8.pcx");
     defer file.close();
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var read_stream = zigimg.io.ReadStream.initFile(file, read_buffer[0..]);
+    var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
 
     var pcx_file = pcx.PCX{};
 
@@ -124,11 +136,15 @@ test "PCX indexed8 (linear)" {
 }
 
 test "PCX indexed24 (planar)" {
+    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    defer t_io.deinit();
+    const io = t_io.io();
+
     const file = try helpers.testOpenFile(helpers.fixtures_path ++ "pcx/test-bpp24.pcx");
     defer file.close();
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var read_stream = zigimg.io.ReadStream.initFile(file, read_buffer[0..]);
+    var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
 
     var pcx_file = pcx.PCX{};
 
@@ -166,6 +182,10 @@ test "PCX indexed24 (planar)" {
 }
 
 test "Write PCX indexed1 (odd width)" {
+    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    defer t_io.deinit();
+    const io = t_io.io();
+
     const image_file_name = "zigimg_pcx_indexed1_odd.pcx";
 
     var source_file = try helpers.testOpenFile(helpers.fixtures_path ++ "pcx/test-bpp1.pcx");
@@ -187,7 +207,7 @@ test "Write PCX indexed1 (odd width)" {
     const read_file = try helpers.testOpenFile(image_file_name);
     defer read_file.close();
 
-    var read_stream = zigimg.io.ReadStream.initFile(read_file, read_buffer[0..]);
+    var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);
 
     var pcx_file = pcx.PCX{};
 
@@ -215,6 +235,10 @@ test "Write PCX indexed1 (odd width)" {
 }
 
 test "Write PCX indexed 1 (even width)" {
+    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    defer t_io.deinit();
+    const io = t_io.io();
+
     const image_width = 256;
     const image_height = 256;
     const checker_size = 32;
@@ -253,7 +277,7 @@ test "Write PCX indexed 1 (even width)" {
     defer read_file.close();
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var read_stream = zigimg.io.ReadStream.initFile(read_file, read_buffer[0..]);
+    var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);
 
     var pcx_file = pcx.PCX{};
 
@@ -282,6 +306,10 @@ test "Write PCX indexed 1 (even width)" {
 }
 
 test "Write PCX indexed4 (odd width)" {
+    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    defer t_io.deinit();
+    const io = t_io.io();
+
     const image_file_name = "zigimg_pcx_indexed4_odd.pcx";
 
     var source_file = try helpers.testOpenFile(helpers.fixtures_path ++ "pcx/test-bpp4.pcx");
@@ -303,7 +331,7 @@ test "Write PCX indexed4 (odd width)" {
     const read_file = try helpers.testOpenFile(image_file_name);
     defer read_file.close();
 
-    var read_stream = zigimg.io.ReadStream.initFile(read_file, read_buffer[0..]);
+    var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);
 
     var pcx_file = pcx.PCX{};
 
@@ -330,6 +358,10 @@ test "Write PCX indexed4 (odd width)" {
 }
 
 test "Write PCX indexed 4 (even width)" {
+    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    defer t_io.deinit();
+    const io = t_io.io();
+
     var rainbow_test = try zigimg.Image.create(helpers.zigimg_test_allocator, 16, 16, .indexed4);
     defer rainbow_test.deinit(helpers.zigimg_test_allocator);
 
@@ -370,7 +402,7 @@ test "Write PCX indexed 4 (even width)" {
     defer read_file.close();
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var read_stream = zigimg.io.ReadStream.initFile(read_file, read_buffer[0..]);
+    var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);
 
     var pcx_file = pcx.PCX{};
 
@@ -397,6 +429,10 @@ test "Write PCX indexed 4 (even width)" {
 }
 
 test "Write PCX indexed8 (odd width)" {
+    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    defer t_io.deinit();
+    const io = t_io.io();
+
     const image_file_name = "zigimg_pcx_indexed8_odd.pcx";
 
     var source_file = try helpers.testOpenFile(helpers.fixtures_path ++ "pcx/test-bpp8.pcx");
@@ -418,7 +454,7 @@ test "Write PCX indexed8 (odd width)" {
     const read_file = try helpers.testOpenFile(image_file_name);
     defer read_file.close();
 
-    var read_stream = zigimg.io.ReadStream.initFile(read_file, read_buffer[0..]);
+    var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);
 
     var pcx_file = pcx.PCX{};
 
@@ -439,6 +475,10 @@ test "Write PCX indexed8 (odd width)" {
 }
 
 test "Write PCX indexed 8 (even width)" {
+    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    defer t_io.deinit();
+    const io = t_io.io();
+
     var rainbow_test = try zigimg.Image.create(helpers.zigimg_test_allocator, 256, 256, .indexed8);
     defer rainbow_test.deinit(helpers.zigimg_test_allocator);
 
@@ -483,7 +523,7 @@ test "Write PCX indexed 8 (even width)" {
     defer read_file.close();
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var read_stream = zigimg.io.ReadStream.initFile(read_file, read_buffer[0..]);
+    var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);
 
     var pcx_file = pcx.PCX{};
 
@@ -510,6 +550,10 @@ test "Write PCX indexed 8 (even width)" {
 }
 
 test "Write PCX rgb24 (odd width)" {
+    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    defer t_io.deinit();
+    const io = t_io.io();
+
     const image_file_name = "zigimg_pcx_bpp24_odd.pcx";
 
     var source_file = try helpers.testOpenFile(helpers.fixtures_path ++ "pcx/test-bpp24.pcx");
@@ -531,7 +575,7 @@ test "Write PCX rgb24 (odd width)" {
     const read_file = try helpers.testOpenFile(image_file_name);
     defer read_file.close();
 
-    var read_stream = zigimg.io.ReadStream.initFile(read_file, read_buffer[0..]);
+    var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);
 
     var pcx_file = pcx.PCX{};
 
@@ -569,6 +613,10 @@ test "Write PCX rgb24 (odd width)" {
 }
 
 test "Write PCX rgb24 (even width)" {
+    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    defer t_io.deinit();
+    const io = t_io.io();
+
     var rainbow_test = try zigimg.Image.create(helpers.zigimg_test_allocator, 256, 256, .rgb24);
     defer rainbow_test.deinit(helpers.zigimg_test_allocator);
 
@@ -605,7 +653,7 @@ test "Write PCX rgb24 (even width)" {
     defer read_file.close();
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var read_stream = zigimg.io.ReadStream.initFile(read_file, read_buffer[0..]);
+    var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);
 
     var pcx_file = pcx.PCX{};
 

@@ -4,11 +4,15 @@ const std = @import("std");
 const zigimg = @import("zigimg");
 
 test "Load ASCII PBM image" {
+    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    defer t_io.deinit();
+    const io = t_io.io();
+
     const file = try helpers.testOpenFile(helpers.fixtures_path ++ "netpbm/pbm_ascii.pbm");
     defer file.close();
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var read_stream = zigimg.io.ReadStream.initFile(file, read_buffer[0..]);
+    var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
 
     var pbm_file = netpbm.PBM{};
 
@@ -26,11 +30,15 @@ test "Load ASCII PBM image" {
 }
 
 test "Load binary PBM image" {
+    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    defer t_io.deinit();
+    const io = t_io.io();
+
     const file = try helpers.testOpenFile(helpers.fixtures_path ++ "netpbm/pbm_binary.pbm");
     defer file.close();
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var read_stream = zigimg.io.ReadStream.initFile(file, read_buffer[0..]);
+    var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
 
     var pbm_file = netpbm.PBM{};
 
@@ -48,11 +56,15 @@ test "Load binary PBM image" {
 }
 
 test "Load ASCII PGM 8-bit grayscale image" {
+    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    defer t_io.deinit();
+    const io = t_io.io();
+
     const file = try helpers.testOpenFile(helpers.fixtures_path ++ "netpbm/pgm_ascii_grayscale8.pgm");
     defer file.close();
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var read_stream = zigimg.io.ReadStream.initFile(file, read_buffer[0..]);
+    var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
 
     var pgm_file = netpbm.PGM{};
 
@@ -70,11 +82,15 @@ test "Load ASCII PGM 8-bit grayscale image" {
 }
 
 test "Load Binary PGM 8-bit grayscale image" {
+    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    defer t_io.deinit();
+    const io = t_io.io();
+
     const file = try helpers.testOpenFile(helpers.fixtures_path ++ "netpbm/pgm_binary_grayscale8.pgm");
     defer file.close();
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var read_stream = zigimg.io.ReadStream.initFile(file, read_buffer[0..]);
+    var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
 
     var pgm_file = netpbm.PGM{};
 
@@ -92,11 +108,15 @@ test "Load Binary PGM 8-bit grayscale image" {
 }
 
 test "Load ASCII PGM 16-bit grayscale image" {
+    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    defer t_io.deinit();
+    const io = t_io.io();
+
     const file = try helpers.testOpenFile(helpers.fixtures_path ++ "netpbm/pgm_ascii_grayscale16.pgm");
     defer file.close();
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var read_stream = zigimg.io.ReadStream.initFile(file, read_buffer[0..]);
+    var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
 
     var pgm_file = netpbm.PGM{};
 
@@ -114,11 +134,15 @@ test "Load ASCII PGM 16-bit grayscale image" {
 }
 
 test "Load Binary PGM 16-bit grayscale image" {
+    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    defer t_io.deinit();
+    const io = t_io.io();
+
     const file = try helpers.testOpenFile(helpers.fixtures_path ++ "netpbm/pgm_binary_grayscale16.pgm");
     defer file.close();
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var read_stream = zigimg.io.ReadStream.initFile(file, read_buffer[0..]);
+    var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
 
     var pgm_file = netpbm.PGM{};
 
@@ -136,11 +160,15 @@ test "Load Binary PGM 16-bit grayscale image" {
 }
 
 test "Load ASCII PPM image" {
+    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    defer t_io.deinit();
+    const io = t_io.io();
+
     const file = try helpers.testOpenFile(helpers.fixtures_path ++ "netpbm/ppm_ascii_rgb24.ppm");
     defer file.close();
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var read_stream = zigimg.io.ReadStream.initFile(file, read_buffer[0..]);
+    var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
 
     var ppm_file = netpbm.PPM{};
 
@@ -175,11 +203,15 @@ test "Load ASCII PPM image" {
 }
 
 test "Load binary PPM image" {
+    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    defer t_io.deinit();
+    const io = t_io.io();
+
     const file = try helpers.testOpenFile(helpers.fixtures_path ++ "netpbm/ppm_binary_rgb24.ppm");
     defer file.close();
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var read_stream = zigimg.io.ReadStream.initFile(file, read_buffer[0..]);
+    var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
 
     var ppm_file = netpbm.PPM{};
 

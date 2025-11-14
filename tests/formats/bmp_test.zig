@@ -86,13 +86,17 @@ fn verifyBitmapRGBAV5(the_bitmap: bmp.BMP, pixels: zigimg.color.PixelStorage) !v
 }
 
 test "Read simple version 4 24-bit RGB bitmap" {
+    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    defer t_io.deinit();
+    const io = t_io.io();
+
     const file = try helpers.testOpenFile(helpers.fixtures_path ++ "bmp/simple_v4.bmp");
     defer file.close();
 
     var the_bitmap = bmp.BMP{};
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var read_stream = zigimg.io.ReadStream.initFile(file, read_buffer[0..]);
+    var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
 
     const pixels = try the_bitmap.read(helpers.zigimg_test_allocator, &read_stream);
     defer pixels.deinit(helpers.zigimg_test_allocator);
@@ -144,11 +148,15 @@ test "Read simple version 4 24-bit RGB bitmap" {
 }
 
 test "Read a valid version 5 RGBA bitmap from file" {
+    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    defer t_io.deinit();
+    const io = t_io.io();
+
     const file = try helpers.testOpenFile(helpers.fixtures_path ++ "bmp/windows_rgba_v5.bmp");
     defer file.close();
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var read_stream = zigimg.io.ReadStream.initFile(file, read_buffer[0..]);
+    var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
 
     var the_bitmap = bmp.BMP{};
 
@@ -173,11 +181,15 @@ test "Read a valid version 5 RGBA bitmap from memory" {
 }
 
 test "Should error when reading an invalid file" {
+    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    defer t_io.deinit();
+    const io = t_io.io();
+
     const file = try helpers.testOpenFile(helpers.fixtures_path ++ "bmp/notbmp.png");
     defer file.close();
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var read_stream = zigimg.io.ReadStream.initFile(file, read_buffer[0..]);
+    var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
 
     var the_bitmap = bmp.BMP{};
 
@@ -186,6 +198,10 @@ test "Should error when reading an invalid file" {
 }
 
 test "Write a v4 bitmap when writing an image with bgr24 pixel format" {
+    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    defer t_io.deinit();
+    const io = t_io.io();
+
     const expected_colors = [_]u32{ 0xff0000, 0x00ff00, 0x0000ff, 0x000000, 0xffffff, 0x00ffff, 0xff00ff, 0xffff00 };
 
     const image_file_name = "zigimg_bmp_v4.bmp";
@@ -225,7 +241,7 @@ test "Write a v4 bitmap when writing an image with bgr24 pixel format" {
     defer read_file.close();
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var read_stream = zigimg.io.ReadStream.initFile(read_file, read_buffer[0..]);
+    var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);
 
     var read_bmp = bmp.BMP{};
 
@@ -245,6 +261,10 @@ test "Write a v4 bitmap when writing an image with bgr24 pixel format" {
 }
 
 test "Write a v5 bitmap when writing an image with bgra32 pixel format" {
+    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    defer t_io.deinit();
+    const io = t_io.io();
+
     const expected_colors = [_]u32{ 0xff0000, 0x00ff00, 0x0000ff, 0x000000, 0xffffff, 0x00ffff, 0xff00ff, 0xffff00, 0x000000000 };
 
     const image_file_name = "zigimg_bmp_v5.bmp";
@@ -287,7 +307,7 @@ test "Write a v5 bitmap when writing an image with bgra32 pixel format" {
     defer read_file.close();
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var read_stream = zigimg.io.ReadStream.initFile(read_file, read_buffer[0..]);
+    var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);
 
     var read_bmp = bmp.BMP{};
 

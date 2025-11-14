@@ -4,11 +4,15 @@ const std = @import("std");
 const zigimg = @import("zigimg");
 
 test "Should error on non GIF images" {
+    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    defer t_io.deinit();
+    const io = t_io.io();
+
     const file = try helpers.testOpenFile(helpers.fixtures_path ++ "bmp/simple_v4.bmp");
     defer file.close();
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var read_stream = zigimg.io.ReadStream.initFile(file, read_buffer[0..]);
+    var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
 
     var gif_file = gif.GIF.init(helpers.zigimg_test_allocator);
     defer gif_file.deinit();
@@ -20,6 +24,10 @@ test "Should error on non GIF images" {
 const SINGLE_GIF_FILE_TEST = false;
 
 test "GIF test suite" {
+    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    defer t_io.deinit();
+    const io = t_io.io();
+
     if (SINGLE_GIF_FILE_TEST) {
         return error.SkipZigTest;
     }
@@ -31,7 +39,7 @@ test "GIF test suite" {
     defer test_list_file.close();
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var read_stream = zigimg.io.ReadStream.initFile(test_list_file, read_buffer[0..]);
+    var read_stream = zigimg.io.ReadStream.initFile(test_list_file, io, read_buffer[0..]);
 
     var reader = read_stream.reader();
 
@@ -64,11 +72,15 @@ test "GIF test suite" {
 }
 
 test "Rotating Earth GIF" {
+    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    defer t_io.deinit();
+    const io = t_io.io();
+
     const gif_input_file = try helpers.testOpenFile(helpers.fixtures_path ++ "gif/rotating_earth.gif");
     defer gif_input_file.close();
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var read_stream = zigimg.io.ReadStream.initFile(gif_input_file, read_buffer[0..]);
+    var read_stream = zigimg.io.ReadStream.initFile(gif_input_file, io, read_buffer[0..]);
 
     var gif_file = gif.GIF.init(helpers.zigimg_test_allocator);
     defer gif_file.deinit();
@@ -215,6 +227,10 @@ const IniFile = struct {
 fn doGifTest(entry_name: []const u8) !void {
     std.debug.print("GIF test {s}... ", .{entry_name});
 
+    var t_io = std.Io.Threaded.init(helpers.zigimg_test_allocator);
+    defer t_io.deinit();
+    const io = t_io.io();
+
     var area_alloc = std.heap.ArenaAllocator.init(helpers.zigimg_test_allocator);
     const area_allocator = area_alloc.allocator();
     defer area_alloc.deinit();
@@ -229,7 +245,7 @@ fn doGifTest(entry_name: []const u8) !void {
     defer config_ini.deinit();
 
     var ini_read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var ini_read_stream = zigimg.io.ReadStream.initFile(config_file, ini_read_buffer[0..]);
+    var ini_read_stream = zigimg.io.ReadStream.initFile(config_file, io, ini_read_buffer[0..]);
 
     try config_ini.parse(ini_read_stream.reader());
 
@@ -260,7 +276,7 @@ fn doGifTest(entry_name: []const u8) !void {
         defer gif_input_file.close();
 
         var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-        var read_stream = zigimg.io.ReadStream.initFile(gif_input_file, read_buffer[0..]);
+        var read_stream = zigimg.io.ReadStream.initFile(gif_input_file, io, read_buffer[0..]);
 
         var gif_file = gif.GIF.init(helpers.zigimg_test_allocator);
         defer gif_file.deinit();
@@ -312,7 +328,7 @@ fn doGifTest(entry_name: []const u8) !void {
                     defer pixels_file.close();
 
                     var pixels_read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-                    var pixels_read_stream = zigimg.io.ReadStream.initFile(pixels_file, pixels_read_buffer[0..]);
+                    var pixels_read_stream = zigimg.io.ReadStream.initFile(pixels_file, io, pixels_read_buffer[0..]);
 
                     var pixels_reader = pixels_read_stream.reader();
 

@@ -7,11 +7,15 @@ const zero_raw_file = helpers.fixtures_path ++ "qoi/zero.raw";
 const zero_qoi_file = helpers.fixtures_path ++ "qoi/zero.qoi";
 
 test "Should error on non QOI images" {
+    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    defer t_io.deinit();
+    const io = t_io.io();
+
     const file = try helpers.testOpenFile(helpers.fixtures_path ++ "bmp/simple_v4.bmp");
     defer file.close();
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var read_stream = zigimg.io.ReadStream.initFile(file, read_buffer[0..]);
+    var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
 
     var qoi_file = qoi.QOI{};
 
@@ -21,11 +25,15 @@ test "Should error on non QOI images" {
 }
 
 test "Read zero.qoi file" {
+    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    defer t_io.deinit();
+    const io = t_io.io();
+
     const file = try helpers.testOpenFile(zero_qoi_file);
     defer file.close();
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var read_stream = zigimg.io.ReadStream.initFile(file, read_buffer[0..]);
+    var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
 
     var qoi_file = qoi.QOI{};
 

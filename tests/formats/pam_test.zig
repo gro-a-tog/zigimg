@@ -4,11 +4,15 @@ const std = @import("std");
 const zigimg = @import("zigimg");
 
 test "rejects non-PAM images" {
+    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    defer t_io.deinit();
+    const io = t_io.io();
+
     const file = try helpers.testOpenFile(helpers.fixtures_path ++ "bmp/simple_v4.bmp");
     defer file.close();
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var read_stream = zigimg.io.ReadStream.initFile(file, read_buffer[0..]);
+    var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
 
     const invalid = pam.PAM.readImage(helpers.zigimg_test_allocator, &read_stream);
 
@@ -16,11 +20,15 @@ test "rejects non-PAM images" {
 }
 
 test "rejects PAM images with unsupported depth" {
+    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    defer t_io.deinit();
+    const io = t_io.io();
+
     const file = try helpers.testOpenFile(helpers.fixtures_path ++ "pam/unsupported_depth.pam");
     defer file.close();
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var read_stream = zigimg.io.ReadStream.initFile(file, read_buffer[0..]);
+    var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
 
     const invalid = pam.PAM.readImage(helpers.zigimg_test_allocator, &read_stream);
 
@@ -28,11 +36,15 @@ test "rejects PAM images with unsupported depth" {
 }
 
 test "rejects PAM images with invalid maxval" {
+    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    defer t_io.deinit();
+    const io = t_io.io();
+
     const file = try helpers.testOpenFile(helpers.fixtures_path ++ "pam/invalid_maxval.pam");
     defer file.close();
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var read_stream = zigimg.io.ReadStream.initFile(file, read_buffer[0..]);
+    var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
 
     const invalid = pam.PAM.readImage(helpers.zigimg_test_allocator, &read_stream);
 
@@ -40,22 +52,30 @@ test "rejects PAM images with invalid maxval" {
 }
 
 test "rejects PAM images with component values greater than maxval" {
+    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    defer t_io.deinit();
+    const io = t_io.io();
+
     const file = try helpers.testOpenFile(helpers.fixtures_path ++ "pam/value_greater_than_maxval.pam");
     defer file.close();
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var read_stream = zigimg.io.ReadStream.initFile(file, read_buffer[0..]);
+    var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
 
     const invalid = pam.PAM.readImage(helpers.zigimg_test_allocator, &read_stream);
     try helpers.expectError(invalid, zigimg.Image.ReadError.InvalidData);
 }
 
 test "rejects PAM images with unknown tuple type" {
+    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    defer t_io.deinit();
+    const io = t_io.io();
+
     const file = try helpers.testOpenFile(helpers.fixtures_path ++ "pam/unknown_tupletype.pam");
     defer file.close();
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var read_stream = zigimg.io.ReadStream.initFile(file, read_buffer[0..]);
+    var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
 
     const invalid = pam.PAM.readImage(helpers.zigimg_test_allocator, &read_stream);
 
@@ -63,11 +83,15 @@ test "rejects PAM images with unknown tuple type" {
 }
 
 test "rejects PAM images with invalid first token" {
+    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    defer t_io.deinit();
+    const io = t_io.io();
+
     const file = try helpers.testOpenFile(helpers.fixtures_path ++ "pam/invalid_first_token.pam");
     defer file.close();
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var read_stream = zigimg.io.ReadStream.initFile(file, read_buffer[0..]);
+    var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
 
     const invalid = pam.PAM.readImage(helpers.zigimg_test_allocator, &read_stream);
 
@@ -75,11 +99,15 @@ test "rejects PAM images with invalid first token" {
 }
 
 test "rejects PAM images with tuple type not matching other parameters" {
+    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    defer t_io.deinit();
+    const io = t_io.io();
+
     const file = try helpers.testOpenFile(helpers.fixtures_path ++ "pam/non_matching_tuple_type.pam");
     defer file.close();
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var read_stream = zigimg.io.ReadStream.initFile(file, read_buffer[0..]);
+    var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
 
     const invalid = pam.PAM.readImage(helpers.zigimg_test_allocator, &read_stream);
 
@@ -87,11 +115,15 @@ test "rejects PAM images with tuple type not matching other parameters" {
 }
 
 test "accepts comments" {
+    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    defer t_io.deinit();
+    const io = t_io.io();
+
     const file = try helpers.testOpenFile(helpers.fixtures_path ++ "pam/simple_blackandwhite_comments.pam");
     defer file.close();
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var read_stream = zigimg.io.ReadStream.initFile(file, read_buffer[0..]);
+    var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
 
     var image = try pam.PAM.readImage(helpers.zigimg_test_allocator, &read_stream);
     defer image.deinit(helpers.zigimg_test_allocator);
@@ -109,11 +141,15 @@ test "accepts comments" {
 }
 
 test "reads blackandwhite pam" {
+    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    defer t_io.deinit();
+    const io = t_io.io();
+
     const file = try helpers.testOpenFile(helpers.fixtures_path ++ "pam/simple_blackandwhite.pam");
     defer file.close();
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var read_stream = zigimg.io.ReadStream.initFile(file, read_buffer[0..]);
+    var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
 
     var image = try pam.PAM.readImage(helpers.zigimg_test_allocator, &read_stream);
     defer image.deinit(helpers.zigimg_test_allocator);
@@ -131,11 +167,15 @@ test "reads blackandwhite pam" {
 }
 
 test "reads blackandwhite_alpha pam" {
+    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    defer t_io.deinit();
+    const io = t_io.io();
+
     const file = try helpers.testOpenFile(helpers.fixtures_path ++ "pam/simple_blackandwhite_alpha.pam");
     defer file.close();
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var read_stream = zigimg.io.ReadStream.initFile(file, read_buffer[0..]);
+    var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
 
     var image = try pam.PAM.readImage(helpers.zigimg_test_allocator, &read_stream);
     defer image.deinit(helpers.zigimg_test_allocator);
@@ -153,11 +193,15 @@ test "reads blackandwhite_alpha pam" {
 }
 
 test "reads grayscale pam with maxval 255" {
+    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    defer t_io.deinit();
+    const io = t_io.io();
+
     const file = try helpers.testOpenFile(helpers.fixtures_path ++ "pam/simple_grayscale_maxval_255.pam");
     defer file.close();
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var read_stream = zigimg.io.ReadStream.initFile(file, read_buffer[0..]);
+    var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
 
     var image = try pam.PAM.readImage(helpers.zigimg_test_allocator, &read_stream);
     defer image.deinit(helpers.zigimg_test_allocator);
@@ -175,11 +219,15 @@ test "reads grayscale pam with maxval 255" {
 }
 
 test "reads grayscale alpha pam with maxval 255" {
+    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    defer t_io.deinit();
+    const io = t_io.io();
+
     const file = try helpers.testOpenFile(helpers.fixtures_path ++ "pam/simple_grayscale_alpha_maxval_255.pam");
     defer file.close();
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var read_stream = zigimg.io.ReadStream.initFile(file, read_buffer[0..]);
+    var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
 
     var image = try pam.PAM.readImage(helpers.zigimg_test_allocator, &read_stream);
     defer image.deinit(helpers.zigimg_test_allocator);
@@ -197,11 +245,15 @@ test "reads grayscale alpha pam with maxval 255" {
 }
 
 test "read of rgb pam with maxval 255" {
+    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    defer t_io.deinit();
+    const io = t_io.io();
+
     const file = try helpers.testOpenFile(helpers.fixtures_path ++ "pam/horse.pam");
     defer file.close();
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var read_stream = zigimg.io.ReadStream.initFile(file, read_buffer[0..]);
+    var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
 
     var image = try pam.PAM.readImage(helpers.zigimg_test_allocator, &read_stream);
     defer image.deinit(helpers.zigimg_test_allocator);
@@ -210,11 +262,15 @@ test "read of rgb pam with maxval 255" {
 }
 
 test "basic read-write-read produces same result" {
+    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    defer t_io.deinit();
+    const io = t_io.io();
+
     const file = try helpers.testOpenFile(helpers.fixtures_path ++ "pam/simple_grayscale_alpha_maxval_255.pam");
     defer file.close();
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var read_stream = zigimg.io.ReadStream.initFile(file, read_buffer[0..]);
+    var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
 
     var image = try pam.PAM.readImage(helpers.zigimg_test_allocator, &read_stream);
     defer image.deinit(helpers.zigimg_test_allocator);
@@ -253,11 +309,15 @@ test "basic read-write-read produces same result" {
 }
 
 test "reads rgba pam with maxval 255" {
+    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    defer t_io.deinit();
+    const io = t_io.io();
+
     const file = try helpers.testOpenFile(helpers.fixtures_path ++ "pam/simple_rgba_maxval_255.pam");
     defer file.close();
 
       var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var read_stream = zigimg.io.ReadStream.initFile(file, read_buffer[0..]);
+    var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
 
     var image = try pam.PAM.readImage(helpers.zigimg_test_allocator, &read_stream);
     defer image.deinit(helpers.zigimg_test_allocator);
@@ -272,11 +332,15 @@ test "reads rgba pam with maxval 255" {
 }
 
 test "reads rgba pam with maxval 65535" {
+    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    defer t_io.deinit();
+    const io = t_io.io();
+
     const file = try helpers.testOpenFile(helpers.fixtures_path ++ "pam/simple_rgba_maxval_65535.pam");
     defer file.close();
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var read_stream = zigimg.io.ReadStream.initFile(file, read_buffer[0..]);
+    var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
 
     var image = try pam.PAM.readImage(helpers.zigimg_test_allocator, &read_stream);
     defer image.deinit(helpers.zigimg_test_allocator);
