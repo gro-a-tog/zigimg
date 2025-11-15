@@ -139,16 +139,16 @@ pub fn deinit(self: *Image, allocator: std.mem.Allocator) void {
 }
 
 /// Detect which image format is used by the file path
-pub fn detectFormatFromFilePath(file_path: []const u8, read_buffer: []u8) !Format {
+pub fn detectFormatFromFilePath(file_path: []const u8, std_io: std.Io, read_buffer: []u8) !Format {
     var file = try std.fs.cwd().openFile(file_path, .{});
     defer file.close();
 
-    return detectFormatFromFile(file, read_buffer);
+    return detectFormatFromFile(file, std_io, read_buffer);
 }
 
 /// Detect which image format is used by the file
-pub fn detectFormatFromFile(file: std.fs.File, read_buffer: []u8) !Format {
-    var read_stream = io.ReadStream.initFile(file, read_buffer);
+pub fn detectFormatFromFile(file: std.fs.File, std_io: std.Io, read_buffer: []u8) !Format {
+    var read_stream = io.ReadStream.initFile(file, std_io, read_buffer);
     return internalDetectFormat(&read_stream);
 }
 
@@ -159,16 +159,16 @@ pub fn detectFormatFromMemory(buffer: []const u8) !Format {
 }
 
 /// Load an image from a file path
-pub fn fromFilePath(allocator: std.mem.Allocator, file_path: []const u8, read_buffer: []u8) !Image {
+pub fn fromFilePath(allocator: std.mem.Allocator, file_path: []const u8, std_io: std.Io, read_buffer: []u8) !Image {
     var file = try std.fs.cwd().openFile(file_path, .{});
     defer file.close();
 
-    return fromFile(allocator, file, read_buffer);
+    return fromFile(allocator, file, std_io, read_buffer);
 }
 
 /// Load an image from a standard library std.fs.File
-pub fn fromFile(allocator: std.mem.Allocator, file: std.fs.File, read_buffer: []u8) !Image {
-    var read_stream = io.ReadStream.initFile(file, read_buffer);
+pub fn fromFile(allocator: std.mem.Allocator, file: std.fs.File, std_io: std.Io, read_buffer: []u8) !Image {
+    var read_stream = io.ReadStream.initFile(file, std_io, read_buffer);
     return internalRead(allocator, &read_stream);
 }
 
