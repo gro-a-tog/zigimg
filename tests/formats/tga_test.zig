@@ -523,7 +523,7 @@ test "Write TGA uncompressed grayscale8" {
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
 
-    var source_image = try zigimg.Image.fromFile(helpers.zigimg_test_allocator, source_file, read_buffer[0..]);
+    var source_image = try zigimg.Image.fromFile(helpers.zigimg_test_allocator, source_file, helpers.getTestIo(), read_buffer[0..]);
     defer source_image.deinit(helpers.zigimg_test_allocator);
 
     const encoder_options = zigimg.Image.EncoderOptions{
@@ -622,7 +622,7 @@ test "Write TGA compressed grayscale8" {
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
 
-    var source_image = try zigimg.Image.fromFile(helpers.zigimg_test_allocator, source_file, read_buffer[0..]);
+    var source_image = try zigimg.Image.fromFile(helpers.zigimg_test_allocator, source_file, helpers.getTestIo(), read_buffer[0..]);
     defer source_image.deinit(helpers.zigimg_test_allocator);
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
@@ -685,7 +685,7 @@ test "Write uncompressed indexed8 (color map 16-bit)" {
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
 
-    var source_image = try zigimg.Image.fromFile(helpers.zigimg_test_allocator, source_file, read_buffer[0..]);
+    var source_image = try zigimg.Image.fromFile(helpers.zigimg_test_allocator, source_file, helpers.getTestIo(), read_buffer[0..]);
     defer source_image.deinit(helpers.zigimg_test_allocator);
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
@@ -756,7 +756,7 @@ test "Write uncompressed indexed8 (color map 24-bit)" {
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
 
-    var source_image = try zigimg.Image.fromFile(helpers.zigimg_test_allocator, source_file, read_buffer[0..]);
+    var source_image = try zigimg.Image.fromFile(helpers.zigimg_test_allocator, source_file, helpers.getTestIo(), read_buffer[0..]);
     defer source_image.deinit(helpers.zigimg_test_allocator);
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
@@ -827,7 +827,7 @@ test "Write compressed indexed8 (color map 16-bit)" {
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
 
-    var source_image = try zigimg.Image.fromFile(helpers.zigimg_test_allocator, source_file, read_buffer[0..]);
+    var source_image = try zigimg.Image.fromFile(helpers.zigimg_test_allocator, source_file, helpers.getTestIo(), read_buffer[0..]);
     defer source_image.deinit(helpers.zigimg_test_allocator);
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
@@ -898,7 +898,7 @@ test "Write compressed indexed8 (color map 24-bit)" {
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
 
-    var source_image = try zigimg.Image.fromFile(helpers.zigimg_test_allocator, source_file, read_buffer[0..]);
+    var source_image = try zigimg.Image.fromFile(helpers.zigimg_test_allocator, source_file, helpers.getTestIo(), read_buffer[0..]);
     defer source_image.deinit(helpers.zigimg_test_allocator);
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
@@ -969,7 +969,7 @@ test "Write uncompressed 16-bit true color TGA" {
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
 
-    var source_image = try zigimg.Image.fromFile(helpers.zigimg_test_allocator, source_file, read_buffer[0..]);
+    var source_image = try zigimg.Image.fromFile(helpers.zigimg_test_allocator, source_file, helpers.getTestIo(), read_buffer[0..]);
     defer source_image.deinit(helpers.zigimg_test_allocator);
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
@@ -1034,7 +1034,7 @@ test "Write compressed 16-bit true color TGA" {
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
 
-    var source_image = try zigimg.Image.fromFile(helpers.zigimg_test_allocator, source_file, read_buffer[0..]);
+    var source_image = try zigimg.Image.fromFile(helpers.zigimg_test_allocator, source_file, helpers.getTestIo(), read_buffer[0..]);
     defer source_image.deinit(helpers.zigimg_test_allocator);
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
@@ -1099,7 +1099,7 @@ test "Write uncompressed 24-bit true color TGA" {
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
 
-    var source_image = try zigimg.Image.fromFile(helpers.zigimg_test_allocator, source_file, read_buffer[0..]);
+    var source_image = try zigimg.Image.fromFile(helpers.zigimg_test_allocator, source_file, helpers.getTestIo(), read_buffer[0..]);
     defer source_image.deinit(helpers.zigimg_test_allocator);
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
@@ -1164,7 +1164,7 @@ test "Write compressed 24-bit true color TGA" {
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
 
-    var source_image = try zigimg.Image.fromFile(helpers.zigimg_test_allocator, source_file, read_buffer[0..]);
+    var source_image = try zigimg.Image.fromFile(helpers.zigimg_test_allocator, source_file, helpers.getTestIo(), read_buffer[0..]);
     defer source_image.deinit(helpers.zigimg_test_allocator);
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
@@ -1229,7 +1229,7 @@ test "Write uncompressed 32-bit true color TGA" {
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
 
-    var source_image = try zigimg.Image.fromFile(helpers.zigimg_test_allocator, source_file, read_buffer[0..]);
+    var source_image = try zigimg.Image.fromFile(helpers.zigimg_test_allocator, source_file, helpers.getTestIo(), read_buffer[0..]);
     defer source_image.deinit(helpers.zigimg_test_allocator);
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
@@ -1294,7 +1294,7 @@ test "Write compressed 32-bit true color TGA" {
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
 
-    var source_image = try zigimg.Image.fromFile(helpers.zigimg_test_allocator, source_file, read_buffer[0..]);
+    var source_image = try zigimg.Image.fromFile(helpers.zigimg_test_allocator, source_file, helpers.getTestIo(), read_buffer[0..]);
     defer source_image.deinit(helpers.zigimg_test_allocator);
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;

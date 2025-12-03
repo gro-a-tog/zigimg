@@ -108,7 +108,7 @@ pub const WriteStream = union(enum) {
     file: std.fs.File.Writer,
 
     pub const Error = SeekError || std.Io.Writer.Error;
-    pub const SeekError = std.fs.File.SeekError;
+    pub const SeekError = std.fs.File.SeekError || std.Io.Writer.Error;
 
     pub fn initMemory(buffer: []u8) WriteStream {
         return .{

@@ -275,7 +275,7 @@ test "Write bitmap(grayscale1) ASCII PBM file" {
     }
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var read_image = try zigimg.Image.fromFilePath(helpers.zigimg_test_allocator, image_file_name, read_buffer[0..]);
+    var read_image = try zigimg.Image.fromFilePath(helpers.zigimg_test_allocator, image_file_name, helpers.getTestIo(), read_buffer[0..]);
     defer read_image.deinit(helpers.zigimg_test_allocator);
 
     try helpers.expectEq(read_image.width, width);
@@ -322,7 +322,7 @@ test "Write bitmap(Grayscale1) binary PBM file" {
     }
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var read_image = try zigimg.Image.fromFilePath(helpers.zigimg_test_allocator, image_file_name, read_buffer[0..]);
+    var read_image = try zigimg.Image.fromFilePath(helpers.zigimg_test_allocator, image_file_name, helpers.getTestIo(), read_buffer[0..]);
     defer read_image.deinit(helpers.zigimg_test_allocator);
 
     try helpers.expectEq(read_image.width, width);
@@ -365,7 +365,7 @@ test "Write grayscale8 ASCII PGM file" {
     }
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var read_image = try zigimg.Image.fromFilePath(helpers.zigimg_test_allocator, image_file_name, read_buffer[0..]);
+    var read_image = try zigimg.Image.fromFilePath(helpers.zigimg_test_allocator, image_file_name, helpers.getTestIo(), read_buffer[0..]);
     defer read_image.deinit(helpers.zigimg_test_allocator);
 
     try helpers.expectEq(read_image.width, width);
@@ -408,7 +408,7 @@ test "Write grayscale8 binary PGM file" {
     }
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var read_image = try zigimg.Image.fromFilePath(helpers.zigimg_test_allocator, image_file_name, read_buffer[0..]);
+    var read_image = try zigimg.Image.fromFilePath(helpers.zigimg_test_allocator, image_file_name, helpers.getTestIo(), read_buffer[0..]);
     defer read_image.deinit(helpers.zigimg_test_allocator);
 
     try helpers.expectEq(read_image.width, width);
@@ -461,7 +461,7 @@ test "Writing Rgb24 ASCII PPM format" {
     }
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var read_image = try zigimg.Image.fromFilePath(helpers.zigimg_test_allocator, image_file_name, read_buffer[0..]);
+    var read_image = try zigimg.Image.fromFilePath(helpers.zigimg_test_allocator, image_file_name, helpers.getTestIo(), read_buffer[0..]);
     defer read_image.deinit(helpers.zigimg_test_allocator);
 
     try helpers.expectEq(read_image.width, width);
@@ -515,7 +515,7 @@ test "Writing Rgb24 binary PPM format" {
     }
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var read_image = try zigimg.Image.fromFilePath(helpers.zigimg_test_allocator, image_file_name, read_buffer[0..]);
+    var read_image = try zigimg.Image.fromFilePath(helpers.zigimg_test_allocator, image_file_name, helpers.getTestIo(), read_buffer[0..]);
     defer read_image.deinit(helpers.zigimg_test_allocator);
 
     try helpers.expectEq(read_image.width, width);

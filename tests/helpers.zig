@@ -4,6 +4,16 @@ const zigimg = @import("zigimg");
 pub const zigimg_test_allocator = std.testing.allocator;
 pub const fixtures_path = "../test-suite/fixtures/";
 
+/// Thread-local I/O instance for tests
+threadlocal var threaded_io: ?std.Io.Threaded = null;
+
+pub fn getTestIo() std.Io {
+    if (threaded_io == null) {
+        threaded_io = std.Io.Threaded.init(std.testing.allocator);
+    }
+    return threaded_io.?.io();
+}
+
 pub const TestInput = struct {
     x: u32 = 0,
     y: u32 = 0,
@@ -36,7 +46,7 @@ pub fn testOpenFile(file_path: []const u8) !std.fs.File {
 }
 
 pub fn testImageFromFile(image_path: []const u8, buffer: []u8) !zigimg.Image {
-    return zigimg.Image.fromFilePath(zigimg_test_allocator, image_path, buffer) catch |err|
+    return zigimg.Image.fromFilePath(zigimg_test_allocator, image_path, getTestIo(), buffer) catch |err|
         if (err == error.FileNotFound) return error.SkipZigTest else return err;
 }
 

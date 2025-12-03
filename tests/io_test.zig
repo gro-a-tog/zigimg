@@ -307,7 +307,7 @@ test "io.WriteStream: should write property within a file with a small buffer" {
     defer read_file.close();
 
     var read_buffer: [1024]u8 = @splat(0);
-    var file_reader = read_file.reader(read_buffer[0..]);
+    var file_reader = read_file.reader(helpers.getTestIo(), read_buffer[0..]);
 
     var reader = &file_reader.interface;
 
@@ -352,7 +352,7 @@ test "io.WriteStream: should write property within a file with a large buffer" {
     defer read_file.close();
 
     var read_buffer: [1024]u8 = @splat(0);
-    var file_reader = read_file.reader(read_buffer[0..]);
+    var file_reader = read_file.reader(helpers.getTestIo(), read_buffer[0..]);
 
     var reader = &file_reader.interface;
 

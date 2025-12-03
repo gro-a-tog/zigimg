@@ -1053,7 +1053,7 @@ pub fn testWithDir(directory: []const u8, test_md5_signature: bool) !void {
                 defer test_data_file.close();
 
                 var test_read_buffer: [512]u8 = undefined;
-                var test_file_reader = test_data_file.reader(test_read_buffer[0..]);
+                var test_file_reader = test_data_file.reader(io, test_read_buffer[0..]);
                 var test_reader = &test_file_reader.interface;
 
                 var expected_md5: [16]u8 = undefined;
@@ -1141,7 +1141,7 @@ test "png: InfoProcessor on Png Test suite" {
                 var expected_data_buffer: [16384]u8 = undefined;
 
                 var test_read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-                var file_reader = test_data_file.reader(test_read_buffer[0..]);
+                var file_reader = test_data_file.reader(io, test_read_buffer[0..]);
                 var reader = &file_reader.interface;
 
                 const loaded = try reader.readSliceShort(expected_data_buffer[0..]);
