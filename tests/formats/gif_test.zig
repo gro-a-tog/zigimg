@@ -175,8 +175,8 @@ const IniFile = struct {
                         const equals_sign_position_opt = std.mem.indexOf(u8, read_line[0..], "=");
 
                         if (equals_sign_position_opt) |equals_sign_position| {
-                            const key_name = std.mem.trimRight(u8, read_line[0..(equals_sign_position - 1)], " ");
-                            const string_value = std.mem.trimLeft(u8, read_line[(equals_sign_position + 1)..], " ");
+                            const key_name = std.mem.trimEnd(u8, read_line[0..(equals_sign_position - 1)], " ");
+                            const string_value = std.mem.trimStart(u8, read_line[(equals_sign_position + 1)..], " ");
 
                             if (self.sections.getPtr(current_section)) |section_entry| {
                                 const value = blk: {
