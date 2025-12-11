@@ -33,4 +33,26 @@ pub fn build(b: *std.Build) void {
     const build_only_test_step = b.step("test_build_only", "Build the tests but does not run it");
     build_only_test_step.dependOn(&zigimg_build_test.step);
     build_only_test_step.dependOn(b.getInstallStep());
+
+    // Add test image executable
+    const test_image_module = b.createModule(.{
+        .root_source_file = b.path("test_image.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    test_image_module.addImport("zigimg", zigimg_module);
+
+    const test_image_exe = b.addExecutable(.{
+        .name = "test_image",
+        .root_module = test_image_module,
+    });
+
+    const install_test_image = b.addInstallArtifact(test_image_exe, .{});
+
+    const test_image_step = b.step("test-image", "Build and run image load test");
+    test_image_step.dependOn(&install_test_image.step);
+
+    const run_test_image = b.addRunArtifact(test_image_exe);
+    run_test_image.step.dependOn(&install_test_image.step);
+    test_image_step.dependOn(&run_test_image.step);
 }

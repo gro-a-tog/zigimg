@@ -31,6 +31,7 @@ const SupportedFormats = struct {
     pub const sgi = formats.sgi.SGI;
     pub const tga = formats.tga.TGA;
     pub const tiff = formats.tiff.TIFF;
+    pub const webp = formats.webp.WebP;
     pub const xbm = formats.xbm.XBM;
 };
 
@@ -55,6 +56,7 @@ pub const EncoderOptions = union(Format) {
     sgi: void,
     tga: SupportedFormats.tga.EncoderOptions,
     tiff: void,
+    webp: void,
     xbm: void,
 };
 
