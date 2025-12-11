@@ -507,7 +507,7 @@ pub fn decode(allocator: std.mem.Allocator, reader: *std.Io.Reader, chunk_size: 
     // Read VP8L header (28 bits)
     const width_minus_one = try bit_reader.readBits(14);
     const height_minus_one = try bit_reader.readBits(14);
-    _ = try bit_reader.readBits(1); // alpha_is_used
+    const alpha_is_used = try bit_reader.readBits(1);
     const version = try bit_reader.readBits(3);
 
     if (version != 0) {
@@ -518,7 +518,16 @@ pub fn decode(allocator: std.mem.Allocator, reader: *std.Io.Reader, chunk_size: 
     const height = height_minus_one + 1;
 
     // Decode the main image
-    return decodeImage(allocator, &bit_reader, width, height);
+    var result = try decodeImage(allocator, &bit_reader, width, height);
+
+    // If alpha is not used, set all alpha values to 255 (opaque)
+    if (alpha_is_used == 0) {
+        for (result.pixels.rgba32) |*pixel| {
+            pixel.a = 255;
+        }
+    }
+
+    return result;
 }
 
 /// Decode an image (main or sub-image for transforms)
@@ -925,21 +934,9 @@ fn readHuffmanCodes(
         // Read the 5 huffman trees
         group.green = try readHuffmanTree(bit_reader, allocator, green_alphabet_size);
         group.red = try readHuffmanTree(bit_reader, allocator, 256);
-        group.blue = readHuffmanTree(bit_reader, allocator, 256) catch blk: {
-            var tree = HuffmanTree.init();
-            tree.single_symbol = 0;
-            break :blk tree;
-        };
-        group.alpha = readHuffmanTree(bit_reader, allocator, 256) catch blk: {
-            var tree = HuffmanTree.init();
-            tree.single_symbol = 255;
-            break :blk tree;
-        };
-        group.distance = readHuffmanTree(bit_reader, allocator, 40) catch blk: {
-            var tree = HuffmanTree.init();
-            tree.single_symbol = 0;
-            break :blk tree;
-        };
+        group.blue = try readHuffmanTree(bit_reader, allocator, 256);
+        group.alpha = try readHuffmanTree(bit_reader, allocator, 256);
+        group.distance = try readHuffmanTree(bit_reader, allocator, 40);
     }
 
     return groups;
@@ -1376,28 +1373,40 @@ fn applyColorTransform(
             const elem = transform.data[block_idx];
             const px = &data[idx];
 
-            // Color transform: add back the cross-channel predictions
-            // red' = red + ColorTransformDelta(green_to_red, green)
-            // blue' = blue + ColorTransformDelta(green_to_blue, green) + ColorTransformDelta(red_to_blue, red')
-            const g2r: i8 = @bitCast(elem.green_to_red);
-            const g2b: i8 = @bitCast(elem.green_to_blue);
-            const r2b: i8 = @bitCast(elem.red_to_blue);
+            // Match libwebp exactly:
+            // const int8_t green = (int8_t)(argb >> 8);
+            // int new_red = red & 0xff;
+            // int new_blue = argb & 0xff;
+            // new_red += ColorTransformDelta((int8_t)m->green_to_red, green);
+            // new_red &= 0xff;
+            // new_blue += ColorTransformDelta((int8_t)m->green_to_blue, green);
+            // new_blue += ColorTransformDelta((int8_t)m->red_to_blue, (int8_t)new_red);
+            // new_blue &= 0xff;
+            const green: i8 = @bitCast(px.g);
+            const green_to_red: i8 = @bitCast(elem.green_to_red);
+            const green_to_blue: i8 = @bitCast(elem.green_to_blue);
+            const red_to_blue: i8 = @bitCast(elem.red_to_blue);
 
-            const delta_r = colorTransformDelta(g2r, px.g);
-            px.r +%= delta_r;
+            var new_red: i32 = @as(i32, px.r);
+            var new_blue: i32 = @as(i32, px.b);
 
-            const delta_b1 = colorTransformDelta(g2b, px.g);
-            const delta_b2 = colorTransformDelta(r2b, px.r);
-            px.b +%= delta_b1;
-            px.b +%= delta_b2;
+            new_red += colorTransformDelta(green_to_red, green);
+            new_red &= 0xFF;
+
+            new_blue += colorTransformDelta(green_to_blue, green);
+            new_blue += colorTransformDelta(red_to_blue, @bitCast(@as(u8, @intCast(new_red))));
+            new_blue &= 0xFF;
+
+            px.r = @intCast(new_red);
+            px.b = @intCast(new_blue);
         }
     }
 }
 
-fn colorTransformDelta(t: i8, c: u8) u8 {
-    // Signed right shift, then truncate to u8
-    const result = (@as(i16, t) * @as(i16, @as(i8, @bitCast(c)))) >> 5;
-    return @truncate(@as(u16, @bitCast(@as(i16, @truncate(result)))));
+fn colorTransformDelta(t: i8, c: i8) i32 {
+    // Match libwebp: ColorTransformDelta(int8_t color_pred, int8_t color)
+    // returns ((int)color_pred * color) >> 5
+    return (@as(i32, t) * @as(i32, c)) >> 5;
 }
 
 fn applyColorIndexingTransform(
