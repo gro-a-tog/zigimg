@@ -739,9 +739,9 @@ fn parseTransform(
 
             for (sub_image.pixels.rgba32, 0..) |px, i| {
                 data[i] = .{
-                    .green_to_red = px.r,
-                    .green_to_blue = px.b,
-                    .red_to_blue = px.g,
+                    .green_to_red = px.b,
+                    .green_to_blue = px.g,
+                    .red_to_blue = px.r,
                 };
             }
 
