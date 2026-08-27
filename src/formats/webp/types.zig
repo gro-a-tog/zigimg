@@ -22,7 +22,7 @@ pub const ChunkType = enum(u32) {
     _,
 
     pub fn fromU32(value: u32) ChunkType {
-        return @enumFromInt(value);
+        return @fromBackingInt(@intCast(value));
     }
 };
 

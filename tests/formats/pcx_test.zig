@@ -6,12 +6,12 @@ const zigimg = @import("zigimg");
 const toU8 = zigimg.color.ScaleValue(u8);
 
 test "PCX indexed1 (linear)" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
-    const file = try helpers.testOpenFile(helpers.fixtures_path ++ "pcx/test-bpp1.pcx");
-    defer file.close();
+    const file = try helpers.testOpenFile(helpers.fixtures_path ++ "pcx/test-bpp1.pcx", io);
+    defer file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
@@ -48,12 +48,12 @@ test "PCX indexed1 (linear)" {
 }
 
 test "PCX indexed4 (linear)" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
-    const file = try helpers.testOpenFile(helpers.fixtures_path ++ "pcx/test-bpp4.pcx");
-    defer file.close();
+    const file = try helpers.testOpenFile(helpers.fixtures_path ++ "pcx/test-bpp4.pcx", io);
+    defer file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
@@ -91,12 +91,12 @@ test "PCX indexed4 (linear)" {
 }
 
 test "PCX indexed8 (linear)" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
-    const file = try helpers.testOpenFile(helpers.fixtures_path ++ "pcx/test-bpp8.pcx");
-    defer file.close();
+    const file = try helpers.testOpenFile(helpers.fixtures_path ++ "pcx/test-bpp8.pcx", io);
+    defer file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
@@ -136,12 +136,12 @@ test "PCX indexed8 (linear)" {
 }
 
 test "PCX indexed24 (planar)" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
-    const file = try helpers.testOpenFile(helpers.fixtures_path ++ "pcx/test-bpp24.pcx");
-    defer file.close();
+    const file = try helpers.testOpenFile(helpers.fixtures_path ++ "pcx/test-bpp24.pcx", io);
+    defer file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
@@ -182,30 +182,30 @@ test "PCX indexed24 (planar)" {
 }
 
 test "Write PCX indexed1 (odd width)" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
     const image_file_name = "zigimg_pcx_indexed1_odd.pcx";
 
-    var source_file = try helpers.testOpenFile(helpers.fixtures_path ++ "pcx/test-bpp1.pcx");
-    defer source_file.close();
+    var source_file = try helpers.testOpenFile(helpers.fixtures_path ++ "pcx/test-bpp1.pcx", io);
+    defer source_file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var source_image = try zigimg.Image.fromFile(helpers.zigimg_test_allocator, source_file, helpers.getTestIo(), read_buffer[0..]);
     defer source_image.deinit(helpers.zigimg_test_allocator);
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, write_buffer[0..], .{
+    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, io, write_buffer[0..], .{
         .pcx = .{},
     });
 
     defer {
-        std.fs.cwd().deleteFile(image_file_name) catch {};
+        std.Io.Dir.cwd().deleteFile(io, image_file_name) catch {};
     }
 
-    const read_file = try helpers.testOpenFile(image_file_name);
-    defer read_file.close();
+    const read_file = try helpers.testOpenFile(image_file_name, io);
+    defer read_file.close(io);
 
     var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);
 
@@ -235,7 +235,7 @@ test "Write PCX indexed1 (odd width)" {
 }
 
 test "Write PCX indexed 1 (even width)" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
@@ -266,15 +266,15 @@ test "Write PCX indexed 1 (even width)" {
     const image_file_name = "zigimg_pcx_indexed1_even.pcx";
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    try image_pattern.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, write_buffer[0..], .{
+    try image_pattern.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, io, write_buffer[0..], .{
         .pcx = .{},
     });
     defer {
-        std.fs.cwd().deleteFile(image_file_name) catch {};
+        std.Io.Dir.cwd().deleteFile(io, image_file_name) catch {};
     }
 
-    const read_file = try helpers.testOpenFile(image_file_name);
-    defer read_file.close();
+    const read_file = try helpers.testOpenFile(image_file_name, io);
+    defer read_file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);
@@ -306,30 +306,30 @@ test "Write PCX indexed 1 (even width)" {
 }
 
 test "Write PCX indexed4 (odd width)" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
     const image_file_name = "zigimg_pcx_indexed4_odd.pcx";
 
-    var source_file = try helpers.testOpenFile(helpers.fixtures_path ++ "pcx/test-bpp4.pcx");
-    defer source_file.close();
+    var source_file = try helpers.testOpenFile(helpers.fixtures_path ++ "pcx/test-bpp4.pcx", io);
+    defer source_file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var source_image = try zigimg.Image.fromFile(helpers.zigimg_test_allocator, source_file, helpers.getTestIo(), read_buffer[0..]);
     defer source_image.deinit(helpers.zigimg_test_allocator);
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, write_buffer[0..], .{
+    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, io, write_buffer[0..], .{
         .pcx = .{},
     });
 
     defer {
-        std.fs.cwd().deleteFile(image_file_name) catch {};
+        std.Io.Dir.cwd().deleteFile(io, image_file_name) catch {};
     }
 
-    const read_file = try helpers.testOpenFile(image_file_name);
-    defer read_file.close();
+    const read_file = try helpers.testOpenFile(image_file_name, io);
+    defer read_file.close(io);
 
     var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);
 
@@ -358,7 +358,7 @@ test "Write PCX indexed4 (odd width)" {
 }
 
 test "Write PCX indexed 4 (even width)" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
@@ -391,15 +391,15 @@ test "Write PCX indexed 4 (even width)" {
     const image_file_name = "zigimg_pcx_indexed4_even.pcx";
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    try rainbow_test.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, write_buffer[0..], .{
+    try rainbow_test.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, io, write_buffer[0..], .{
         .pcx = .{},
     });
     defer {
-        std.fs.cwd().deleteFile(image_file_name) catch {};
+        std.Io.Dir.cwd().deleteFile(io, image_file_name) catch {};
     }
 
-    const read_file = try helpers.testOpenFile(image_file_name);
-    defer read_file.close();
+    const read_file = try helpers.testOpenFile(image_file_name, io);
+    defer read_file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);
@@ -429,30 +429,30 @@ test "Write PCX indexed 4 (even width)" {
 }
 
 test "Write PCX indexed8 (odd width)" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
     const image_file_name = "zigimg_pcx_indexed8_odd.pcx";
 
-    var source_file = try helpers.testOpenFile(helpers.fixtures_path ++ "pcx/test-bpp8.pcx");
-    defer source_file.close();
+    var source_file = try helpers.testOpenFile(helpers.fixtures_path ++ "pcx/test-bpp8.pcx", io);
+    defer source_file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var source_image = try zigimg.Image.fromFile(helpers.zigimg_test_allocator, source_file, helpers.getTestIo(), read_buffer[0..]);
     defer source_image.deinit(helpers.zigimg_test_allocator);
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, write_buffer[0..], .{
+    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, io, write_buffer[0..], .{
         .pcx = .{},
     });
 
     defer {
-        std.fs.cwd().deleteFile(image_file_name) catch {};
+        std.Io.Dir.cwd().deleteFile(io, image_file_name) catch {};
     }
 
-    const read_file = try helpers.testOpenFile(image_file_name);
-    defer read_file.close();
+    const read_file = try helpers.testOpenFile(image_file_name, io);
+    defer read_file.close(io);
 
     var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);
 
@@ -475,7 +475,7 @@ test "Write PCX indexed8 (odd width)" {
 }
 
 test "Write PCX indexed 8 (even width)" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
@@ -512,15 +512,15 @@ test "Write PCX indexed 8 (even width)" {
     const image_file_name = "zigimg_pcx_indexed8_even.pcx";
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    try rainbow_test.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, write_buffer[0..], .{
+    try rainbow_test.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, io, write_buffer[0..], .{
         .pcx = .{},
     });
     defer {
-        std.fs.cwd().deleteFile(image_file_name) catch {};
+        std.Io.Dir.cwd().deleteFile(io, image_file_name) catch {};
     }
 
-    const read_file = try helpers.testOpenFile(image_file_name);
-    defer read_file.close();
+    const read_file = try helpers.testOpenFile(image_file_name, io);
+    defer read_file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);
@@ -550,30 +550,30 @@ test "Write PCX indexed 8 (even width)" {
 }
 
 test "Write PCX rgb24 (odd width)" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
     const image_file_name = "zigimg_pcx_bpp24_odd.pcx";
 
-    var source_file = try helpers.testOpenFile(helpers.fixtures_path ++ "pcx/test-bpp24.pcx");
-    defer source_file.close();
+    var source_file = try helpers.testOpenFile(helpers.fixtures_path ++ "pcx/test-bpp24.pcx", io);
+    defer source_file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var source_image = try zigimg.Image.fromFile(helpers.zigimg_test_allocator, source_file, helpers.getTestIo(), read_buffer[0..]);
     defer source_image.deinit(helpers.zigimg_test_allocator);
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, write_buffer[0..], .{
+    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, io, write_buffer[0..], .{
         .pcx = .{},
     });
 
     defer {
-        std.fs.cwd().deleteFile(image_file_name) catch {};
+        std.Io.Dir.cwd().deleteFile(io, image_file_name) catch {};
     }
 
-    const read_file = try helpers.testOpenFile(image_file_name);
-    defer read_file.close();
+    const read_file = try helpers.testOpenFile(image_file_name, io);
+    defer read_file.close(io);
 
     var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);
 
@@ -613,7 +613,7 @@ test "Write PCX rgb24 (odd width)" {
 }
 
 test "Write PCX rgb24 (even width)" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
@@ -642,15 +642,15 @@ test "Write PCX rgb24 (even width)" {
     const image_file_name = "zigimg_pcx_rgb24_even.pcx";
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    try rainbow_test.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, write_buffer[0..], .{
+    try rainbow_test.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, io, write_buffer[0..], .{
         .pcx = .{},
     });
     defer {
-        std.fs.cwd().deleteFile(image_file_name) catch {};
+        std.Io.Dir.cwd().deleteFile(io, image_file_name) catch {};
     }
 
-    const read_file = try helpers.testOpenFile(image_file_name);
-    defer read_file.close();
+    const read_file = try helpers.testOpenFile(image_file_name, io);
+    defer read_file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);

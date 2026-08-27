@@ -156,8 +156,8 @@ pub fn iwht4x4(in: *const [16]i16, out: *[16]i16) void {
 }
 
 test "idct4x4DC simple" {
-    var coeffs = [_]i16{32} ++ [_]i16{0} ** 15;
-    var dst = [_]u8{128} ** 16;
+    var coeffs = [_]i16{32} ++ @as([15]i16, @splat(0));
+    var dst: [16]u8 = @splat(128);
 
     idct4x4DC(&coeffs, &dst, 4);
 
@@ -169,7 +169,7 @@ test "idct4x4DC simple" {
 }
 
 test "iwht4x4" {
-    var input = [_]i16{16} ++ [_]i16{0} ** 15;
+    var input = [_]i16{16} ++ @as([15]i16, @splat(0));
     var output: [16]i16 = undefined;
 
     iwht4x4(&input, &output);

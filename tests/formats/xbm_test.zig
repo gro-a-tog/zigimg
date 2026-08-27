@@ -28,13 +28,13 @@ const simple_4x4_xbm =
     "};\n";
 
 test "XBM: invalid file format" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
     {
-        const file = try helpers.testOpenFile(helpers.fixtures_path ++ "xbm/bad_missing_dim.xbm");
-        defer file.close();
+        const file = try helpers.testOpenFile(helpers.fixtures_path ++ "xbm/bad_missing_dim.xbm", io);
+        defer file.close(io);
 
         var the_xbm = xbm.XBM{};
 
@@ -46,8 +46,8 @@ test "XBM: invalid file format" {
     }
 
     {
-        const file = try helpers.testOpenFile(helpers.fixtures_path ++ "xbm/bad_missing_pixels.xbm");
-        defer file.close();
+        const file = try helpers.testOpenFile(helpers.fixtures_path ++ "xbm/bad_missing_pixels.xbm", io);
+        defer file.close(io);
 
         var the_xbm = xbm.XBM{};
 

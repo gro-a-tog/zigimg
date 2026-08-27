@@ -456,9 +456,9 @@ pub fn hu4(dst: []u8, stride: usize, left: []const u8) void {
 }
 
 test "dc16" {
-    var dst = [_]u8{0} ** 256;
-    const top = [_]u8{100} ** 16;
-    const left = [_]u8{100} ** 16;
+    var dst: [256]u8 = @splat(0);
+    const top: [16]u8 = @splat(100);
+    const left: [16]u8 = @splat(100);
 
     dc16(&dst, 16, &top, &left);
 

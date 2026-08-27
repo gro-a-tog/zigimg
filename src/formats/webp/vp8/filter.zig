@@ -9,7 +9,6 @@ const std = @import("std");
 /// VP8ksclip1: clips [-1020, 1020] to [-128, 127]
 /// VP8ksclip2: clips [-112, 112] to [-16, 15]
 /// VP8kabs0: abs(x) for x in [-255, 255]
-
 const ClipTables = struct {
     clip1: [255 + 511 + 1]u8,
     sclip1: [1020 + 1020 + 1]i8,
@@ -112,7 +111,7 @@ inline fn needsFilter(p: []const u8, step: usize, thresh2: i32, tables: *const C
     const q1 = p[5 * step];
 
     return (4 * @as(i32, tables.getAbs0(@as(i32, p0) - @as(i32, q0))) +
-            @as(i32, tables.getAbs0(@as(i32, p1) - @as(i32, q1)))) <= thresh2;
+        @as(i32, tables.getAbs0(@as(i32, p1) - @as(i32, q1)))) <= thresh2;
 }
 
 /// Simple vertical filter for 16 pixels
@@ -147,7 +146,7 @@ pub fn simpleVFilter16i(p: []u8, stride: usize, thresh: u8) void {
     var k: usize = 1;
     while (k <= 3) : (k += 1) {
         const offset = k * 4 * stride;
-        simpleVFilter16(p[offset - 4 * stride..], stride, thresh);
+        simpleVFilter16(p[offset - 4 * stride ..], stride, thresh);
     }
 }
 
@@ -158,7 +157,7 @@ pub fn simpleHFilter16i(p: []u8, stride: usize, thresh: u8) void {
     var k: usize = 1;
     while (k <= 3) : (k += 1) {
         const offset = k * 4;
-        simpleHFilter16(p[offset - 4..], stride, thresh);
+        simpleHFilter16(p[offset - 4 ..], stride, thresh);
     }
 }
 
@@ -194,10 +193,8 @@ inline fn doFilter6(p: []u8, step: usize, tables: *const ClipTables) void {
     const q1 = p[5 * step];
     const q2 = p[6 * step];
 
-    const a = tables.getSclip1(
-        3 * (@as(i32, q0) - @as(i32, p0)) +
-        tables.getSclip1(@as(i32, p1) - @as(i32, q1))
-    );
+    const a = tables.getSclip1(3 * (@as(i32, q0) - @as(i32, p0)) +
+        tables.getSclip1(@as(i32, p1) - @as(i32, q1)));
 
     // a is in [-128,127], a1 in [-27,27], a2 in [-18,18] and a3 in [-9,9]
     const a1 = (27 * @as(i32, a) + 63) >> 7;
@@ -221,7 +218,7 @@ inline fn hev(p: []const u8, step: usize, hev_thresh: i32, tables: *const ClipTa
     const q1 = p[5 * step];
 
     return (@as(i32, tables.getAbs0(@as(i32, p1) - @as(i32, p0))) > hev_thresh) or
-           (@as(i32, tables.getAbs0(@as(i32, q1) - @as(i32, q0))) > hev_thresh);
+        (@as(i32, tables.getAbs0(@as(i32, q1) - @as(i32, q0))) > hev_thresh);
 }
 
 /// Check if complex filter is needed
@@ -248,16 +245,17 @@ inline fn needsFilter2(p: []const u8, step: usize, thresh2: i32, ithresh: i32, t
     const q3 = p[7 * step];
 
     if ((4 * @as(i32, tables.getAbs0(@as(i32, p0) - @as(i32, q0))) +
-        @as(i32, tables.getAbs0(@as(i32, p1) - @as(i32, q1)))) > thresh2) {
+        @as(i32, tables.getAbs0(@as(i32, p1) - @as(i32, q1)))) > thresh2)
+    {
         return false;
     }
 
     return @as(i32, tables.getAbs0(@as(i32, p3) - @as(i32, p2))) <= ithresh and
-           @as(i32, tables.getAbs0(@as(i32, p2) - @as(i32, p1))) <= ithresh and
-           @as(i32, tables.getAbs0(@as(i32, p1) - @as(i32, p0))) <= ithresh and
-           @as(i32, tables.getAbs0(@as(i32, q3) - @as(i32, q2))) <= ithresh and
-           @as(i32, tables.getAbs0(@as(i32, q2) - @as(i32, q1))) <= ithresh and
-           @as(i32, tables.getAbs0(@as(i32, q1) - @as(i32, q0))) <= ithresh;
+        @as(i32, tables.getAbs0(@as(i32, p2) - @as(i32, p1))) <= ithresh and
+        @as(i32, tables.getAbs0(@as(i32, p1) - @as(i32, p0))) <= ithresh and
+        @as(i32, tables.getAbs0(@as(i32, q3) - @as(i32, q2))) <= ithresh and
+        @as(i32, tables.getAbs0(@as(i32, q2) - @as(i32, q1))) <= ithresh and
+        @as(i32, tables.getAbs0(@as(i32, q1) - @as(i32, q0))) <= ithresh;
 }
 
 /// Filter loop using 6-tap or 2-tap filter based on HEV
@@ -346,7 +344,7 @@ pub fn vFilter16i(p: []u8, stride: usize, thresh: u8, ithresh: u8, hev_thresh: u
     var k: usize = 1;
     while (k <= 3) : (k += 1) {
         const offset = k * 4 * stride;
-        filterLoop24(p[offset - 4 * stride..], stride, 1, 16, thresh, ithresh, hev_thresh, tables);
+        filterLoop24(p[offset - 4 * stride ..], stride, 1, 16, thresh, ithresh, hev_thresh, tables);
     }
 }
 
@@ -358,7 +356,7 @@ pub fn hFilter16i(p: []u8, stride: usize, thresh: u8, ithresh: u8, hev_thresh: u
     var k: usize = 1;
     while (k <= 3) : (k += 1) {
         const offset = k * 4;
-        filterLoop24(p[offset - 4..], 1, stride, 16, thresh, ithresh, hev_thresh, tables);
+        filterLoop24(p[offset - 4 ..], 1, stride, 16, thresh, ithresh, hev_thresh, tables);
     }
 }
 

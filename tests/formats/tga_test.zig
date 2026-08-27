@@ -4,12 +4,12 @@ const tga = zigimg.formats.tga;
 const zigimg = @import("zigimg");
 
 test "Should error on non TGA images" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
-    const file = try helpers.testOpenFile(helpers.fixtures_path ++ "bmp/simple_v4.bmp");
-    defer file.close();
+    const file = try helpers.testOpenFile(helpers.fixtures_path ++ "bmp/simple_v4.bmp", io);
+    defer file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
@@ -22,12 +22,12 @@ test "Should error on non TGA images" {
 }
 
 test "Read ubw8 TGA file" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
-    const file = try helpers.testOpenFile(helpers.fixtures_path ++ "tga/ubw8.tga");
-    defer file.close();
+    const file = try helpers.testOpenFile(helpers.fixtures_path ++ "tga/ubw8.tga", io);
+    defer file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
@@ -63,12 +63,12 @@ test "Read ubw8 TGA file" {
 }
 
 test "Read ucm8 TGA file" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
-    const file = try helpers.testOpenFile(helpers.fixtures_path ++ "tga/ucm8.tga");
-    defer file.close();
+    const file = try helpers.testOpenFile(helpers.fixtures_path ++ "tga/ucm8.tga", io);
+    defer file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
@@ -112,12 +112,12 @@ test "Read ucm8 TGA file" {
 }
 
 test "Read utc16 TGA file" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
-    const file = try helpers.testOpenFile(helpers.fixtures_path ++ "tga/utc16.tga");
-    defer file.close();
+    const file = try helpers.testOpenFile(helpers.fixtures_path ++ "tga/utc16.tga", io);
+    defer file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
@@ -155,12 +155,12 @@ test "Read utc16 TGA file" {
 }
 
 test "Read utc24 TGA file" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
-    const file = try helpers.testOpenFile(helpers.fixtures_path ++ "tga/utc24.tga");
-    defer file.close();
+    const file = try helpers.testOpenFile(helpers.fixtures_path ++ "tga/utc24.tga", io);
+    defer file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
@@ -198,12 +198,12 @@ test "Read utc24 TGA file" {
 }
 
 test "Read utc32 TGA file" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
-    const file = try helpers.testOpenFile(helpers.fixtures_path ++ "tga/utc32.tga");
-    defer file.close();
+    const file = try helpers.testOpenFile(helpers.fixtures_path ++ "tga/utc32.tga", io);
+    defer file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
@@ -241,12 +241,12 @@ test "Read utc32 TGA file" {
 }
 
 test "Read cbw8 TGA file" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
-    const file = try helpers.testOpenFile(helpers.fixtures_path ++ "tga/cbw8.tga");
-    defer file.close();
+    const file = try helpers.testOpenFile(helpers.fixtures_path ++ "tga/cbw8.tga", io);
+    defer file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
@@ -282,12 +282,12 @@ test "Read cbw8 TGA file" {
 }
 
 test "Read ccm8 TGA file" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
-    const file = try helpers.testOpenFile(helpers.fixtures_path ++ "tga/ccm8.tga");
-    defer file.close();
+    const file = try helpers.testOpenFile(helpers.fixtures_path ++ "tga/ccm8.tga", io);
+    defer file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
@@ -331,12 +331,12 @@ test "Read ccm8 TGA file" {
 }
 
 test "Read ctc24 TGA file" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
-    const file = try helpers.testOpenFile(helpers.fixtures_path ++ "tga/ctc24.tga");
-    defer file.close();
+    const file = try helpers.testOpenFile(helpers.fixtures_path ++ "tga/ctc24.tga", io);
+    defer file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
@@ -374,12 +374,12 @@ test "Read ctc24 TGA file" {
 }
 
 test "Read matte-01 TGA file" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
-    const file = try helpers.testOpenFile(helpers.fixtures_path ++ "tga/matte-01.tga");
-    defer file.close();
+    const file = try helpers.testOpenFile(helpers.fixtures_path ++ "tga/matte-01.tga", io);
+    defer file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
@@ -423,12 +423,12 @@ test "Read matte-01 TGA file" {
 }
 
 test "Read font TGA file" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
-    const file = try helpers.testOpenFile(helpers.fixtures_path ++ "tga/font.tga");
-    defer file.close();
+    const file = try helpers.testOpenFile(helpers.fixtures_path ++ "tga/font.tga", io);
+    defer file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
@@ -454,12 +454,12 @@ test "Read font TGA file" {
 }
 
 test "Read stopsignsmall TGA v1 file" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
-    const file = try helpers.testOpenFile(helpers.fixtures_path ++ "tga/stopsignsmall.tga");
-    defer file.close();
+    const file = try helpers.testOpenFile(helpers.fixtures_path ++ "tga/stopsignsmall.tga", io);
+    defer file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
@@ -483,12 +483,12 @@ test "Read stopsignsmall TGA v1 file" {
 }
 
 test "Read stopsignsmallcompressed TGA v1 file" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
-    const file = try helpers.testOpenFile(helpers.fixtures_path ++ "tga/stopsignsmallcompressed.tga");
-    defer file.close();
+    const file = try helpers.testOpenFile(helpers.fixtures_path ++ "tga/stopsignsmallcompressed.tga", io);
+    defer file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
@@ -512,14 +512,14 @@ test "Read stopsignsmallcompressed TGA v1 file" {
 }
 
 test "Write TGA uncompressed grayscale8" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
     const image_file_name = "zigimg_tga_uncompressed_grayscale8.tga";
 
-    var source_file = try helpers.testOpenFile(helpers.fixtures_path ++ "tga/ubw8.tga");
-    defer source_file.close();
+    var source_file = try helpers.testOpenFile(helpers.fixtures_path ++ "tga/ubw8.tga", io);
+    defer source_file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
 
@@ -556,13 +556,13 @@ test "Write TGA uncompressed grayscale8" {
     };
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, write_buffer[0..], encoder_options);
+    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, io, write_buffer[0..], encoder_options);
     defer {
-        std.fs.cwd().deleteFile(image_file_name) catch {};
+        std.Io.Dir.cwd().deleteFile(io, image_file_name) catch {};
     }
 
-    const read_file = try helpers.testOpenFile(image_file_name);
-    defer read_file.close();
+    const read_file = try helpers.testOpenFile(image_file_name, io);
+    defer read_file.close(io);
 
     var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);
 
@@ -611,14 +611,14 @@ test "Write TGA uncompressed grayscale8" {
 }
 
 test "Write TGA compressed grayscale8" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
     const image_file_name = "zigimg_tga_compressed_grayscale8.tga";
 
-    var source_file = try helpers.testOpenFile(helpers.fixtures_path ++ "tga/cbw8.tga");
-    defer source_file.close();
+    var source_file = try helpers.testOpenFile(helpers.fixtures_path ++ "tga/cbw8.tga", io);
+    defer source_file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
 
@@ -626,7 +626,7 @@ test "Write TGA compressed grayscale8" {
     defer source_image.deinit(helpers.zigimg_test_allocator);
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, write_buffer[0..], zigimg.Image.EncoderOptions{
+    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, io, write_buffer[0..], zigimg.Image.EncoderOptions{
         .tga = .{
             .rle_compressed = true,
             .color_map_depth = 16,
@@ -635,11 +635,11 @@ test "Write TGA compressed grayscale8" {
         },
     });
     defer {
-        std.fs.cwd().deleteFile(image_file_name) catch {};
+        std.Io.Dir.cwd().deleteFile(io, image_file_name) catch {};
     }
 
-    const read_file = try helpers.testOpenFile(image_file_name);
-    defer read_file.close();
+    const read_file = try helpers.testOpenFile(image_file_name, io);
+    defer read_file.close(io);
 
     var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);
 
@@ -674,14 +674,14 @@ test "Write TGA compressed grayscale8" {
 }
 
 test "Write uncompressed indexed8 (color map 16-bit)" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
     const image_file_name = "zigimg_tga_uncompressed_indexed8.tga";
 
-    var source_file = try helpers.testOpenFile(helpers.fixtures_path ++ "tga/ucm8.tga");
-    defer source_file.close();
+    var source_file = try helpers.testOpenFile(helpers.fixtures_path ++ "tga/ucm8.tga", io);
+    defer source_file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
 
@@ -689,7 +689,7 @@ test "Write uncompressed indexed8 (color map 16-bit)" {
     defer source_image.deinit(helpers.zigimg_test_allocator);
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, write_buffer[0..], zigimg.Image.EncoderOptions{
+    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, io, write_buffer[0..], zigimg.Image.EncoderOptions{
         .tga = .{
             .rle_compressed = false,
             .color_map_depth = 16,
@@ -698,11 +698,11 @@ test "Write uncompressed indexed8 (color map 16-bit)" {
         },
     });
     defer {
-        std.fs.cwd().deleteFile(image_file_name) catch {};
+        std.Io.Dir.cwd().deleteFile(io, image_file_name) catch {};
     }
 
-    const read_file = try helpers.testOpenFile(image_file_name);
-    defer read_file.close();
+    const read_file = try helpers.testOpenFile(image_file_name, io);
+    defer read_file.close(io);
 
     var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);
 
@@ -745,14 +745,14 @@ test "Write uncompressed indexed8 (color map 16-bit)" {
 }
 
 test "Write uncompressed indexed8 (color map 24-bit)" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
     const image_file_name = "zigimg_tga_uncompressed_indexed8.tga";
 
-    var source_file = try helpers.testOpenFile(helpers.fixtures_path ++ "tga/ucm8.tga");
-    defer source_file.close();
+    var source_file = try helpers.testOpenFile(helpers.fixtures_path ++ "tga/ucm8.tga", io);
+    defer source_file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
 
@@ -760,7 +760,7 @@ test "Write uncompressed indexed8 (color map 24-bit)" {
     defer source_image.deinit(helpers.zigimg_test_allocator);
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, write_buffer[0..], zigimg.Image.EncoderOptions{
+    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, io, write_buffer[0..], zigimg.Image.EncoderOptions{
         .tga = .{
             .rle_compressed = false,
             .color_map_depth = 24,
@@ -769,11 +769,11 @@ test "Write uncompressed indexed8 (color map 24-bit)" {
         },
     });
     defer {
-        std.fs.cwd().deleteFile(image_file_name) catch {};
+        std.Io.Dir.cwd().deleteFile(io, image_file_name) catch {};
     }
 
-    const read_file = try helpers.testOpenFile(image_file_name);
-    defer read_file.close();
+    const read_file = try helpers.testOpenFile(image_file_name, io);
+    defer read_file.close(io);
 
     var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);
 
@@ -816,14 +816,14 @@ test "Write uncompressed indexed8 (color map 24-bit)" {
 }
 
 test "Write compressed indexed8 (color map 16-bit)" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
     const image_file_name = "zigimg_tga_compressed_indexed8.tga";
 
-    var source_file = try helpers.testOpenFile(helpers.fixtures_path ++ "tga/ccm8.tga");
-    defer source_file.close();
+    var source_file = try helpers.testOpenFile(helpers.fixtures_path ++ "tga/ccm8.tga", io);
+    defer source_file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
 
@@ -831,7 +831,7 @@ test "Write compressed indexed8 (color map 16-bit)" {
     defer source_image.deinit(helpers.zigimg_test_allocator);
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, write_buffer[0..], zigimg.Image.EncoderOptions{
+    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, io, write_buffer[0..], zigimg.Image.EncoderOptions{
         .tga = .{
             .rle_compressed = true,
             .color_map_depth = 16,
@@ -840,11 +840,11 @@ test "Write compressed indexed8 (color map 16-bit)" {
         },
     });
     defer {
-        std.fs.cwd().deleteFile(image_file_name) catch {};
+        std.Io.Dir.cwd().deleteFile(io, image_file_name) catch {};
     }
 
-    const read_file = try helpers.testOpenFile(image_file_name);
-    defer read_file.close();
+    const read_file = try helpers.testOpenFile(image_file_name, io);
+    defer read_file.close(io);
 
     var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);
 
@@ -887,14 +887,14 @@ test "Write compressed indexed8 (color map 16-bit)" {
 }
 
 test "Write compressed indexed8 (color map 24-bit)" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
     const image_file_name = "zigimg_tga_compressed_indexed8.tga";
 
-    var source_file = try helpers.testOpenFile(helpers.fixtures_path ++ "tga/ccm8.tga");
-    defer source_file.close();
+    var source_file = try helpers.testOpenFile(helpers.fixtures_path ++ "tga/ccm8.tga", io);
+    defer source_file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
 
@@ -902,7 +902,7 @@ test "Write compressed indexed8 (color map 24-bit)" {
     defer source_image.deinit(helpers.zigimg_test_allocator);
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, write_buffer[0..], zigimg.Image.EncoderOptions{
+    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, io, write_buffer[0..], zigimg.Image.EncoderOptions{
         .tga = .{
             .rle_compressed = true,
             .color_map_depth = 24,
@@ -911,11 +911,11 @@ test "Write compressed indexed8 (color map 24-bit)" {
         },
     });
     defer {
-        std.fs.cwd().deleteFile(image_file_name) catch {};
+        std.Io.Dir.cwd().deleteFile(io, image_file_name) catch {};
     }
 
-    const read_file = try helpers.testOpenFile(image_file_name);
-    defer read_file.close();
+    const read_file = try helpers.testOpenFile(image_file_name, io);
+    defer read_file.close(io);
 
     var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);
 
@@ -958,14 +958,14 @@ test "Write compressed indexed8 (color map 24-bit)" {
 }
 
 test "Write uncompressed 16-bit true color TGA" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
     const image_file_name = "zigimg_tga_uncompressed_true_color_16.tga";
 
-    var source_file = try helpers.testOpenFile(helpers.fixtures_path ++ "tga/utc16.tga");
-    defer source_file.close();
+    var source_file = try helpers.testOpenFile(helpers.fixtures_path ++ "tga/utc16.tga", io);
+    defer source_file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
 
@@ -973,7 +973,7 @@ test "Write uncompressed 16-bit true color TGA" {
     defer source_image.deinit(helpers.zigimg_test_allocator);
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, write_buffer[0..], zigimg.Image.EncoderOptions{
+    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, io, write_buffer[0..], zigimg.Image.EncoderOptions{
         .tga = .{
             .rle_compressed = false,
             .color_map_depth = 16,
@@ -982,11 +982,11 @@ test "Write uncompressed 16-bit true color TGA" {
         },
     });
     defer {
-        std.fs.cwd().deleteFile(image_file_name) catch {};
+        std.Io.Dir.cwd().deleteFile(io, image_file_name) catch {};
     }
 
-    const read_file = try helpers.testOpenFile(image_file_name);
-    defer read_file.close();
+    const read_file = try helpers.testOpenFile(image_file_name, io);
+    defer read_file.close(io);
 
     var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);
 
@@ -1023,14 +1023,14 @@ test "Write uncompressed 16-bit true color TGA" {
 }
 
 test "Write compressed 16-bit true color TGA" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
     const image_file_name = "zigimg_tga_compressed_true_color_16.tga";
 
-    var source_file = try helpers.testOpenFile(helpers.fixtures_path ++ "tga/utc16.tga");
-    defer source_file.close();
+    var source_file = try helpers.testOpenFile(helpers.fixtures_path ++ "tga/utc16.tga", io);
+    defer source_file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
 
@@ -1038,7 +1038,7 @@ test "Write compressed 16-bit true color TGA" {
     defer source_image.deinit(helpers.zigimg_test_allocator);
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, write_buffer[0..], zigimg.Image.EncoderOptions{
+    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, io, write_buffer[0..], zigimg.Image.EncoderOptions{
         .tga = .{
             .rle_compressed = true,
             .color_map_depth = 16,
@@ -1047,11 +1047,11 @@ test "Write compressed 16-bit true color TGA" {
         },
     });
     defer {
-        std.fs.cwd().deleteFile(image_file_name) catch {};
+        std.Io.Dir.cwd().deleteFile(io, image_file_name) catch {};
     }
 
-    const read_file = try helpers.testOpenFile(image_file_name);
-    defer read_file.close();
+    const read_file = try helpers.testOpenFile(image_file_name, io);
+    defer read_file.close(io);
 
     var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);
 
@@ -1088,14 +1088,14 @@ test "Write compressed 16-bit true color TGA" {
 }
 
 test "Write uncompressed 24-bit true color TGA" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
     const image_file_name = "zigimg_tga_uncompressed_true_color_24.tga";
 
-    var source_file = try helpers.testOpenFile(helpers.fixtures_path ++ "tga/utc24.tga");
-    defer source_file.close();
+    var source_file = try helpers.testOpenFile(helpers.fixtures_path ++ "tga/utc24.tga", io);
+    defer source_file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
 
@@ -1103,7 +1103,7 @@ test "Write uncompressed 24-bit true color TGA" {
     defer source_image.deinit(helpers.zigimg_test_allocator);
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, write_buffer[0..], zigimg.Image.EncoderOptions{
+    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, io, write_buffer[0..], zigimg.Image.EncoderOptions{
         .tga = .{
             .rle_compressed = false,
             .color_map_depth = 24,
@@ -1112,11 +1112,11 @@ test "Write uncompressed 24-bit true color TGA" {
         },
     });
     defer {
-        std.fs.cwd().deleteFile(image_file_name) catch {};
+        std.Io.Dir.cwd().deleteFile(io, image_file_name) catch {};
     }
 
-    const read_file = try helpers.testOpenFile(image_file_name);
-    defer read_file.close();
+    const read_file = try helpers.testOpenFile(image_file_name, io);
+    defer read_file.close(io);
 
     var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);
 
@@ -1153,14 +1153,14 @@ test "Write uncompressed 24-bit true color TGA" {
 }
 
 test "Write compressed 24-bit true color TGA" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
     const image_file_name = "zigimg_tga_compressed_true_color_24.tga";
 
-    var source_file = try helpers.testOpenFile(helpers.fixtures_path ++ "tga/ctc24.tga");
-    defer source_file.close();
+    var source_file = try helpers.testOpenFile(helpers.fixtures_path ++ "tga/ctc24.tga", io);
+    defer source_file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
 
@@ -1168,7 +1168,7 @@ test "Write compressed 24-bit true color TGA" {
     defer source_image.deinit(helpers.zigimg_test_allocator);
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, write_buffer[0..], zigimg.Image.EncoderOptions{
+    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, io, write_buffer[0..], zigimg.Image.EncoderOptions{
         .tga = .{
             .rle_compressed = true,
             .color_map_depth = 24,
@@ -1177,11 +1177,11 @@ test "Write compressed 24-bit true color TGA" {
         },
     });
     defer {
-        std.fs.cwd().deleteFile(image_file_name) catch {};
+        std.Io.Dir.cwd().deleteFile(io, image_file_name) catch {};
     }
 
-    const read_file = try helpers.testOpenFile(image_file_name);
-    defer read_file.close();
+    const read_file = try helpers.testOpenFile(image_file_name, io);
+    defer read_file.close(io);
 
     var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);
 
@@ -1218,14 +1218,14 @@ test "Write compressed 24-bit true color TGA" {
 }
 
 test "Write uncompressed 32-bit true color TGA" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
     const image_file_name = "zigimg_tga_uncompressed_true_color_32.tga";
 
-    var source_file = try helpers.testOpenFile(helpers.fixtures_path ++ "tga/utc32.tga");
-    defer source_file.close();
+    var source_file = try helpers.testOpenFile(helpers.fixtures_path ++ "tga/utc32.tga", io);
+    defer source_file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
 
@@ -1233,7 +1233,7 @@ test "Write uncompressed 32-bit true color TGA" {
     defer source_image.deinit(helpers.zigimg_test_allocator);
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, write_buffer[0..], zigimg.Image.EncoderOptions{
+    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, io, write_buffer[0..], zigimg.Image.EncoderOptions{
         .tga = .{
             .rle_compressed = false,
             .color_map_depth = 24,
@@ -1242,11 +1242,11 @@ test "Write uncompressed 32-bit true color TGA" {
         },
     });
     defer {
-        std.fs.cwd().deleteFile(image_file_name) catch {};
+        std.Io.Dir.cwd().deleteFile(io, image_file_name) catch {};
     }
 
-    const read_file = try helpers.testOpenFile(image_file_name);
-    defer read_file.close();
+    const read_file = try helpers.testOpenFile(image_file_name, io);
+    defer read_file.close(io);
 
     var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);
 
@@ -1283,14 +1283,14 @@ test "Write uncompressed 32-bit true color TGA" {
 }
 
 test "Write compressed 32-bit true color TGA" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
     const image_file_name = "zigimg_tga_compressed_true_color_32.tga";
 
-    var source_file = try helpers.testOpenFile(helpers.fixtures_path ++ "tga/ctc32.tga");
-    defer source_file.close();
+    var source_file = try helpers.testOpenFile(helpers.fixtures_path ++ "tga/ctc32.tga", io);
+    defer source_file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
 
@@ -1298,7 +1298,7 @@ test "Write compressed 32-bit true color TGA" {
     defer source_image.deinit(helpers.zigimg_test_allocator);
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, write_buffer[0..], zigimg.Image.EncoderOptions{
+    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, io, write_buffer[0..], zigimg.Image.EncoderOptions{
         .tga = .{
             .rle_compressed = true,
             .color_map_depth = 24,
@@ -1307,11 +1307,11 @@ test "Write compressed 32-bit true color TGA" {
         },
     });
     defer {
-        std.fs.cwd().deleteFile(image_file_name) catch {};
+        std.Io.Dir.cwd().deleteFile(io, image_file_name) catch {};
     }
 
-    const read_file = try helpers.testOpenFile(image_file_name);
-    defer read_file.close();
+    const read_file = try helpers.testOpenFile(image_file_name, io);
+    defer read_file.close(io);
 
     var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);
 
@@ -1348,7 +1348,7 @@ test "Write compressed 32-bit true color TGA" {
 }
 
 test "Write uncompressed Rgb24 to TGA" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
@@ -1374,7 +1374,7 @@ test "Write uncompressed Rgb24 to TGA" {
     @memcpy(source_image.pixels.rgb24[0..], uncompressed_source[0..]);
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, write_buffer[0..], zigimg.Image.EncoderOptions{
+    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, io, write_buffer[0..], zigimg.Image.EncoderOptions{
         .tga = .{
             .rle_compressed = false,
             .color_map_depth = 24,
@@ -1383,11 +1383,11 @@ test "Write uncompressed Rgb24 to TGA" {
         },
     });
     defer {
-        std.fs.cwd().deleteFile(image_file_name) catch {};
+        std.Io.Dir.cwd().deleteFile(io, image_file_name) catch {};
     }
 
-    const read_file = try helpers.testOpenFile(image_file_name);
-    defer read_file.close();
+    const read_file = try helpers.testOpenFile(image_file_name, io);
+    defer read_file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);
@@ -1411,7 +1411,7 @@ test "Write uncompressed Rgb24 to TGA" {
 }
 
 test "Write compressed Rgb24 to TGA" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
@@ -1437,7 +1437,7 @@ test "Write compressed Rgb24 to TGA" {
     @memcpy(source_image.pixels.rgb24[0..], uncompressed_source[0..]);
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, write_buffer[0..], zigimg.Image.EncoderOptions{
+    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, io, write_buffer[0..], zigimg.Image.EncoderOptions{
         .tga = .{
             .rle_compressed = true,
             .color_map_depth = 24,
@@ -1446,11 +1446,11 @@ test "Write compressed Rgb24 to TGA" {
         },
     });
     defer {
-        std.fs.cwd().deleteFile(image_file_name) catch {};
+        std.Io.Dir.cwd().deleteFile(io, image_file_name) catch {};
     }
 
-    const read_file = try helpers.testOpenFile(image_file_name);
-    defer read_file.close();
+    const read_file = try helpers.testOpenFile(image_file_name, io);
+    defer read_file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);
@@ -1474,7 +1474,7 @@ test "Write compressed Rgb24 to TGA" {
 }
 
 test "Write uncompressed Rgba32 to TGA" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
@@ -1515,7 +1515,7 @@ test "Write uncompressed Rgba32 to TGA" {
     @memcpy(source_image.pixels.rgba32[0..], uncompressed_source[0..]);
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, write_buffer[0..], zigimg.Image.EncoderOptions{
+    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, io, write_buffer[0..], zigimg.Image.EncoderOptions{
         .tga = .{
             .rle_compressed = false,
             .color_map_depth = 24,
@@ -1524,11 +1524,11 @@ test "Write uncompressed Rgba32 to TGA" {
         },
     });
     defer {
-        std.fs.cwd().deleteFile(image_file_name) catch {};
+        std.Io.Dir.cwd().deleteFile(io, image_file_name) catch {};
     }
 
-    const read_file = try helpers.testOpenFile(image_file_name);
-    defer read_file.close();
+    const read_file = try helpers.testOpenFile(image_file_name, io);
+    defer read_file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);
@@ -1553,7 +1553,7 @@ test "Write uncompressed Rgba32 to TGA" {
 }
 
 test "Write compressed Rgba32 to TGA" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
@@ -1594,7 +1594,7 @@ test "Write compressed Rgba32 to TGA" {
     @memcpy(source_image.pixels.rgba32[0..], uncompressed_source[0..]);
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, write_buffer[0..], zigimg.Image.EncoderOptions{
+    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, io, write_buffer[0..], zigimg.Image.EncoderOptions{
         .tga = .{
             .rle_compressed = true,
             .color_map_depth = 24,
@@ -1603,11 +1603,11 @@ test "Write compressed Rgba32 to TGA" {
         },
     });
     defer {
-        std.fs.cwd().deleteFile(image_file_name) catch {};
+        std.Io.Dir.cwd().deleteFile(io, image_file_name) catch {};
     }
 
-    const read_file = try helpers.testOpenFile(image_file_name);
-    defer read_file.close();
+    const read_file = try helpers.testOpenFile(image_file_name, io);
+    defer read_file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);

@@ -196,8 +196,9 @@ test "Should detect BMP properly" {
 }
 
 test "Should detect Memory BMP properly" {
+    const io = helpers.getTestIo();
     var MemoryRGBABitmap: [200 * 1024]u8 = undefined;
-    const buffer = try helpers.testReadFile(helpers.fixtures_path ++ "bmp/windows_rgba_v5.bmp", MemoryRGBABitmap[0..]);
+    const buffer = try helpers.testReadFile(helpers.fixtures_path ++ "bmp/windows_rgba_v5.bmp", io, MemoryRGBABitmap[0..]);
 
     const format = try Image.detectFormatFromMemory(buffer);
     try std.testing.expect(format == .bmp);

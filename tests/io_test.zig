@@ -50,7 +50,7 @@ test "io.ReadStream: should error on invalid seek within memory" {
 }
 
 test "io.ReadStream: should read and seek properly within a unbuffered file" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
@@ -59,10 +59,10 @@ test "io.ReadStream: should read and seek properly within a unbuffered file" {
     var temp_folder = std.testing.tmpDir(.{});
     defer temp_folder.cleanup();
 
-    try temp_folder.dir.writeFile(.{ .sub_path = TEST_FILENAME, .data = TEST_FILE_CONTENTS });
+    try temp_folder.dir.writeFile(io, .{ .sub_path = TEST_FILENAME, .data = TEST_FILE_CONTENTS });
 
-    const read_file = try temp_folder.dir.openFile(TEST_FILENAME, .{});
-    defer read_file.close();
+    const read_file = try temp_folder.dir.openFile(io, TEST_FILENAME, .{});
+    defer read_file.close(io);
 
     var read_stream = zigimg.io.ReadStream.initFile(read_file, io, &.{});
 
@@ -98,7 +98,7 @@ test "io.ReadStream: should read and seek properly within a unbuffered file" {
 }
 
 test "io.ReadStream: should error on invalid seek within unbuffered file" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
@@ -107,10 +107,10 @@ test "io.ReadStream: should error on invalid seek within unbuffered file" {
     var temp_folder = std.testing.tmpDir(.{});
     defer temp_folder.cleanup();
 
-    try temp_folder.dir.writeFile(.{ .sub_path = TEST_FILENAME, .data = TEST_FILE_CONTENTS });
+    try temp_folder.dir.writeFile(io, .{ .sub_path = TEST_FILENAME, .data = TEST_FILE_CONTENTS });
 
-    const read_file = try temp_folder.dir.openFile(TEST_FILENAME, .{});
-    defer read_file.close();
+    const read_file = try temp_folder.dir.openFile(io, TEST_FILENAME, .{});
+    defer read_file.close(io);
 
     var read_stream = zigimg.io.ReadStream.initFile(read_file, io, &.{});
 
@@ -125,7 +125,7 @@ test "io.ReadStream: should error on invalid seek within unbuffered file" {
 }
 
 test "io.ReadStream: should read and seek properly within a file with a small buffer" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
@@ -134,10 +134,10 @@ test "io.ReadStream: should read and seek properly within a file with a small bu
     var temp_folder = std.testing.tmpDir(.{});
     defer temp_folder.cleanup();
 
-    try temp_folder.dir.writeFile(.{ .sub_path = TEST_FILENAME, .data = TEST_FILE_CONTENTS });
+    try temp_folder.dir.writeFile(io, .{ .sub_path = TEST_FILENAME, .data = TEST_FILE_CONTENTS });
 
-    const read_file = try temp_folder.dir.openFile(TEST_FILENAME, .{});
-    defer read_file.close();
+    const read_file = try temp_folder.dir.openFile(io, TEST_FILENAME, .{});
+    defer read_file.close(io);
 
     var small_buffer: [30]u8 = @splat(0);
     var read_stream = zigimg.io.ReadStream.initFile(read_file, io, small_buffer[0..]);
@@ -171,7 +171,7 @@ test "io.ReadStream: should read and seek properly within a file with a small bu
 }
 
 test "io.ReadStream: should read and seek properly within a file with a large buffer" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
@@ -180,10 +180,10 @@ test "io.ReadStream: should read and seek properly within a file with a large bu
     var temp_folder = std.testing.tmpDir(.{});
     defer temp_folder.cleanup();
 
-    try temp_folder.dir.writeFile(.{ .sub_path = TEST_FILENAME, .data = TEST_FILE_CONTENTS });
+    try temp_folder.dir.writeFile(io, .{ .sub_path = TEST_FILENAME, .data = TEST_FILE_CONTENTS });
 
-    const read_file = try temp_folder.dir.openFile(TEST_FILENAME, .{});
-    defer read_file.close();
+    const read_file = try temp_folder.dir.openFile(io, TEST_FILENAME, .{});
+    defer read_file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);
@@ -217,7 +217,7 @@ test "io.ReadStream: should read and seek properly within a file with a large bu
 }
 
 test "io.ReadStream: should error on invalid seek within a file with a large buffer" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
@@ -226,10 +226,10 @@ test "io.ReadStream: should error on invalid seek within a file with a large buf
     var temp_folder = std.testing.tmpDir(.{});
     defer temp_folder.cleanup();
 
-    try temp_folder.dir.writeFile(.{ .sub_path = TEST_FILENAME, .data = TEST_FILE_CONTENTS });
+    try temp_folder.dir.writeFile(io, .{ .sub_path = TEST_FILENAME, .data = TEST_FILE_CONTENTS });
 
-    const read_file = try temp_folder.dir.openFile(TEST_FILENAME, .{});
-    defer read_file.close();
+    const read_file = try temp_folder.dir.openFile(io, TEST_FILENAME, .{});
+    defer read_file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);
@@ -273,6 +273,7 @@ test "io.WriteStream: should write property within memory" {
 }
 
 test "io.WriteStream: should write property within a file with a small buffer" {
+    const io = helpers.getTestIo();
     const TEST_FILENAME = "io_write_stream_test.dat";
 
     var buffer: [8]u8 = @splat(0);
@@ -281,10 +282,10 @@ test "io.WriteStream: should write property within a file with a small buffer" {
     defer temp_folder.cleanup();
 
     {
-        const write_file = try temp_folder.dir.createFile(TEST_FILENAME, .{});
-        defer write_file.close();
+        const write_file = try temp_folder.dir.createFile(io, TEST_FILENAME, .{});
+        defer write_file.close(io);
 
-        var write_stream = zigimg.io.WriteStream.initFile(write_file, buffer[0..]);
+        var write_stream = zigimg.io.WriteStream.initFile(write_file, io, buffer[0..]);
 
         var writer = write_stream.writer();
         try writer.writeAll(TEST_FILE_CONTENTS[0..3]);
@@ -303,8 +304,8 @@ test "io.WriteStream: should write property within a file with a small buffer" {
         try writer.flush();
     }
 
-    var read_file = try temp_folder.dir.openFile(TEST_FILENAME, .{});
-    defer read_file.close();
+    var read_file = try temp_folder.dir.openFile(io, TEST_FILENAME, .{});
+    defer read_file.close(io);
 
     var read_buffer: [1024]u8 = @splat(0);
     var file_reader = read_file.reader(helpers.getTestIo(), read_buffer[0..]);
@@ -319,17 +320,18 @@ test "io.WriteStream: should write property within a file with a small buffer" {
 }
 
 test "io.WriteStream: should write property within a file with a large buffer" {
+    const io = helpers.getTestIo();
     const TEST_FILENAME = "io_write_stream_test.dat";
 
     var temp_folder = std.testing.tmpDir(.{});
     defer temp_folder.cleanup();
 
     {
-        const write_file = try temp_folder.dir.createFile(TEST_FILENAME, .{});
-        defer write_file.close();
+        const write_file = try temp_folder.dir.createFile(io, TEST_FILENAME, .{});
+        defer write_file.close(io);
 
         var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-        var write_stream = zigimg.io.WriteStream.initFile(write_file, write_buffer[0..]);
+        var write_stream = zigimg.io.WriteStream.initFile(write_file, io, write_buffer[0..]);
 
         var writer = write_stream.writer();
         try writer.writeAll(TEST_FILE_CONTENTS[0..3]);
@@ -348,8 +350,8 @@ test "io.WriteStream: should write property within a file with a large buffer" {
         try writer.flush();
     }
 
-    var read_file = try temp_folder.dir.openFile(TEST_FILENAME, .{});
-    defer read_file.close();
+    var read_file = try temp_folder.dir.openFile(io, TEST_FILENAME, .{});
+    defer read_file.close(io);
 
     var read_buffer: [1024]u8 = @splat(0);
     var file_reader = read_file.reader(helpers.getTestIo(), read_buffer[0..]);

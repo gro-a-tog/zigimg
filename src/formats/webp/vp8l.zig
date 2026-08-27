@@ -45,44 +45,44 @@ const CODE_LENGTH_CODE_ORDER = [NUM_CODE_LENGTH_CODES]u5{
 // These follow the same pattern as distance codes: GetCopyLength uses GetCopyDistance formula
 const LENGTH_EXTRA_BITS = [24]u4{
     0, 0, 0, 0, // Codes 0-3: lengths 1-4 (no extra bits)
-    1, 1,       // Codes 4-5: lengths 5-6, 7-8 (1 extra bit each)
-    2, 2,       // Codes 6-7: lengths 9-12, 13-16 (2 extra bits each)
-    3, 3,       // Codes 8-9: lengths 17-24, 25-32 (3 extra bits each)
-    4, 4,       // Codes 10-11: lengths 33-48, 49-64 (4 extra bits each)
-    5, 5,       // Codes 12-13: lengths 65-96, 97-128 (5 extra bits each)
-    6, 6,       // Codes 14-15: lengths 129-192, 193-256 (6 extra bits each)
-    7, 7,       // Codes 16-17: lengths 257-384, 385-512 (7 extra bits each)
-    8, 8,       // Codes 18-19: lengths 513-768, 769-1024 (8 extra bits each)
-    9, 9,       // Codes 20-21: lengths 1025-1536, 1537-2048 (9 extra bits each)
-    10, 10,     // Codes 22-23: lengths 2049-3072, 3073-4096 (10 extra bits each)
+    1, 1, // Codes 4-5: lengths 5-6, 7-8 (1 extra bit each)
+    2, 2, // Codes 6-7: lengths 9-12, 13-16 (2 extra bits each)
+    3, 3, // Codes 8-9: lengths 17-24, 25-32 (3 extra bits each)
+    4, 4, // Codes 10-11: lengths 33-48, 49-64 (4 extra bits each)
+    5, 5, // Codes 12-13: lengths 65-96, 97-128 (5 extra bits each)
+    6, 6, // Codes 14-15: lengths 129-192, 193-256 (6 extra bits each)
+    7, 7, // Codes 16-17: lengths 257-384, 385-512 (7 extra bits each)
+    8, 8, // Codes 18-19: lengths 513-768, 769-1024 (8 extra bits each)
+    9, 9, // Codes 20-21: lengths 1025-1536, 1537-2048 (9 extra bits each)
+    10, 10, // Codes 22-23: lengths 2049-3072, 3073-4096 (10 extra bits each)
 };
 
 /// Base length for length codes (WebP VP8L formula)
 const LENGTH_BASE = [24]u16{
-    1, 2, 3, 4,         // Codes 0-3
-    5, 7,               // Codes 4-5
-    9, 13,              // Codes 6-7
-    17, 25,             // Codes 8-9
-    33, 49,             // Codes 10-11
-    65, 97,             // Codes 12-13
-    129, 193,           // Codes 14-15
-    257, 385,           // Codes 16-17
-    513, 769,           // Codes 18-19
-    1025, 1537,         // Codes 20-21
-    2049, 3073,         // Codes 22-23
+    1, 2, 3, 4, // Codes 0-3
+    5, 7, // Codes 4-5
+    9, 13, // Codes 6-7
+    17, 25, // Codes 8-9
+    33, 49, // Codes 10-11
+    65, 97, // Codes 12-13
+    129, 193, // Codes 14-15
+    257, 385, // Codes 16-17
+    513, 769, // Codes 18-19
+    1025, 1537, // Codes 20-21
+    2049, 3073, // Codes 22-23
 };
 
 /// Extra bits for distance codes
 const DISTANCE_EXTRA_BITS = [40]u5{
-    0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8,
+    0, 0, 0,  0,  1,  1,  2,  2,  3,  3,  4,  4,  5,  5,  6,  6,  7,  7,  8,  8,
     9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 14, 14, 15, 15, 16, 16, 17, 17, 18, 18,
 };
 
 /// Base distance for distance codes
 const DISTANCE_BASE = [40]u32{
-    1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193,
-    257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
-    32769, 49153, 65537, 98305, 131073, 196609, 262145, 393217, 524289, 786433,
+    1,     2,     3,      4,      5,      7,      9,      13,     17,   25,   33,   49,    65,    97,    129,   193,
+    257,   385,   513,    769,    1025,   1537,   2049,   3073,   4097, 6145, 8193, 12289, 16385, 24577, 32769, 49153,
+    65537, 98305, 131073, 196609, 262145, 393217, 524289, 786433,
 };
 
 /// 2D distance mapping offsets (x, y) for distance codes 0-119
@@ -129,7 +129,7 @@ const HuffmanTree = struct {
 
     fn init() HuffmanTree {
         return .{
-            .lut = [_]LutEntry{.{ .symbol = 0, .bits = 0xFF }} ** (1 << LUT_BITS),
+            .lut = @splat(.{ .symbol = 0, .bits = 0xFF }),
         };
     }
 
@@ -144,7 +144,7 @@ const HuffmanTree = struct {
     /// Build Huffman tree from code lengths
     fn buildFromCodeLengths(self: *HuffmanTree, allocator: std.mem.Allocator, code_lengths: []const u4) !void {
         // Count symbols with each code length
-        var bl_count = [_]u16{0} ** (MAX_CODE_LENGTH + 1);
+        var bl_count: [MAX_CODE_LENGTH + 1]u16 = @splat(0);
         var max_code_length: u4 = 0;
         var num_symbols: u16 = 0;
 
@@ -174,7 +174,7 @@ const HuffmanTree = struct {
         }
 
         // Generate next_code array
-        var next_code = [_]u16{0} ** (MAX_CODE_LENGTH + 1);
+        var next_code: [MAX_CODE_LENGTH + 1]u16 = @splat(0);
         var code: u16 = 0;
         for (1..MAX_CODE_LENGTH + 1) |bits| {
             code = (code + bl_count[bits - 1]) << 1;
@@ -518,7 +518,7 @@ pub fn decode(allocator: std.mem.Allocator, reader: *std.Io.Reader, chunk_size: 
     const height = height_minus_one + 1;
 
     // Decode the main image
-    var result = try decodeImage(allocator, &bit_reader, width, height);
+    const result = try decodeImage(allocator, &bit_reader, width, height);
 
     // If alpha is not used, set all alpha values to 255 (opaque)
     if (alpha_is_used == 0) {
@@ -708,7 +708,7 @@ fn parseTransform(
     height: u32,
     existing_transforms: []const Transform,
 ) !Transform {
-    const transform_type: TransformType = @enumFromInt(try bit_reader.readBits(2));
+    const transform_type: TransformType = @fromBackingInt(@intCast(try bit_reader.readBits(2)));
 
     // Check for duplicate transforms
     for (existing_transforms) |t| {
@@ -984,7 +984,7 @@ fn readHuffmanTree(bit_reader: *BitReader, allocator: std.mem.Allocator, alphabe
         // First read the code length code lengths
         const num_code_lengths = (try bit_reader.readBits(4)) + 4;
 
-        var code_length_code_lengths = [_]u4{0} ** NUM_CODE_LENGTH_CODES;
+        var code_length_code_lengths: [NUM_CODE_LENGTH_CODES]u4 = @splat(0);
         for (0..num_code_lengths) |i| {
             code_length_code_lengths[CODE_LENGTH_CODE_ORDER[i]] = @truncate(try bit_reader.readBits(3));
         }

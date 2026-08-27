@@ -4,12 +4,12 @@ const std = @import("std");
 const zigimg = @import("zigimg");
 
 test "Should error on non JPEG images" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
-    const file = try helpers.testOpenFile(helpers.fixtures_path ++ "bmp/simple_v4.bmp");
-    defer file.close();
+    const file = try helpers.testOpenFile(helpers.fixtures_path ++ "bmp/simple_v4.bmp", io);
+    defer file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
@@ -29,12 +29,12 @@ test "Should error on non JPEG images" {
 }
 
 test "Read JFIF header properly and decode simple Huffman stream" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
-    const file = try helpers.testOpenFile(helpers.fixtures_path ++ "jpeg/huff_simple0.jpg");
-    defer file.close();
+    const file = try helpers.testOpenFile(helpers.fixtures_path ++ "jpeg/huff_simple0.jpg", io);
+    defer file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
@@ -64,12 +64,12 @@ test "Read JFIF header properly and decode simple Huffman stream" {
 }
 
 test "Read the tuba properly" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
-    const file = try helpers.testOpenFile(helpers.fixtures_path ++ "jpeg/tuba.jpg");
-    defer file.close();
+    const file = try helpers.testOpenFile(helpers.fixtures_path ++ "jpeg/tuba.jpg", io);
+    defer file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
@@ -104,12 +104,12 @@ test "Read the tuba properly" {
 }
 
 test "Read grayscale images" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
-    const file = try helpers.testOpenFile(helpers.fixtures_path ++ "jpeg/grayscale_sample0.jpg");
-    defer file.close();
+    const file = try helpers.testOpenFile(helpers.fixtures_path ++ "jpeg/grayscale_sample0.jpg", io);
+    defer file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
@@ -144,22 +144,22 @@ test "Read grayscale images" {
 }
 
 test "Read subsampling images" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
-    var testdir = std.fs.cwd().openDir(helpers.fixtures_path ++ "jpeg/", .{ .access_sub_paths = false, .follow_symlinks = false, .iterate = true }) catch null;
+    var testdir = std.Io.Dir.cwd().openDir(io, helpers.fixtures_path ++ "jpeg/", .{ .access_sub_paths = false, .follow_symlinks = false, .iterate = true }) catch null;
     if (testdir) |*idir| {
-        defer idir.close();
+        defer idir.close(io);
 
         var it = idir.iterate();
         std.debug.print("\n", .{});
-        while (try it.next()) |entry| {
+        while (try it.next(io)) |entry| {
             if (entry.kind != .file or !std.mem.endsWith(u8, entry.name, ".jpg") or !std.mem.startsWith(u8, entry.name, "subsampling_")) continue;
 
             std.debug.print("Testing file {s} ... ", .{entry.name});
-            var test_file = try idir.openFile(entry.name, .{ .mode = .read_only });
-            defer test_file.close();
+            var test_file = try idir.openFile(io, entry.name, .{ .mode = .read_only });
+            defer test_file.close(io);
 
             var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
             var read_stream = zigimg.io.ReadStream.initFile(test_file, io, read_buffer[0..]);
@@ -202,12 +202,12 @@ test "Read subsampling images" {
 }
 
 test "Read progressive jpeg with restart intervals" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
-    const file = try helpers.testOpenFile(helpers.fixtures_path ++ "jpeg/tuba_restart_prog.jpg");
-    defer file.close();
+    const file = try helpers.testOpenFile(helpers.fixtures_path ++ "jpeg/tuba_restart_prog.jpg", io);
+    defer file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);

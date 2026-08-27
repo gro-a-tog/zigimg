@@ -55,14 +55,15 @@ pub inline fn toMagicNumber(magic: []const u8, comptime wanted_endian: std.built
 // Only keeping this for PNG load header that can load invalid enum values so std.mem.byteSwapAllFields() is not valid
 fn checkEnumFields(data: anytype) StructReadError!void {
     const T = @typeInfo(@TypeOf(data)).pointer.child;
-    inline for (std.meta.fields(T)) |entry| {
-        switch (@typeInfo(entry.type)) {
+    const t_info = @typeInfo(T).@"struct";
+    inline for (t_info.field_names, t_info.field_types) |entry_name, EntryType| {
+        switch (@typeInfo(EntryType)) {
             .@"enum" => {
-                const value = @intFromEnum(@field(data, entry.name));
-                _ = std.enums.fromInt(entry.type, value) orelse return StructReadError.InvalidData;
+                const value = @backingInt(@field(data, entry_name));
+                _ = std.enums.fromInt(EntryType, value) orelse return StructReadError.InvalidData;
             },
             .@"struct" => {
-                try checkEnumFields(&@field(data, entry.name));
+                try checkEnumFields(&@field(data, entry_name));
             },
             else => {},
         }
@@ -95,7 +96,7 @@ pub fn writeStructForeign(writer: anytype, value: anytype) StructWriteError!void
                 try writeStructForeign(writer, @field(value, field.name));
             },
             .@"enum" => {
-                const enum_value = @intFromEnum(@field(value, field.name));
+                const enum_value = @backingInt(@field(value, field.name));
                 try writer.writeIntForeign(field.type, enum_value);
             },
             .bool => {
@@ -111,32 +112,33 @@ pub fn writeStructForeign(writer: anytype, value: anytype) StructWriteError!void
 // Extend std.mem.byteSwapAllFields to support enums with invalid data
 fn swapFieldBytes(data: anytype) StructReadError!void {
     const T = @typeInfo(@TypeOf(data)).pointer.child;
-    inline for (std.meta.fields(T)) |entry| {
-        switch (@typeInfo(entry.type)) {
+    const t_info = @typeInfo(T).@"struct";
+    inline for (t_info.field_names, t_info.field_types) |entry_name, EntryType| {
+        switch (@typeInfo(EntryType)) {
             .int => |int| {
                 if (int.bits > 8) {
-                    @field(data, entry.name) = @byteSwap(@field(data, entry.name));
+                    @field(data, entry_name) = @byteSwap(@field(data, entry_name));
                 }
             },
             .@"struct" => {
-                try swapFieldBytes(&@field(data, entry.name));
+                try swapFieldBytes(&@field(data, entry_name));
             },
             .@"enum" => {
-                const value = @intFromEnum(@field(data, entry.name));
+                const value = @backingInt(@field(data, entry_name));
                 if (@bitSizeOf(@TypeOf(value)) > 8) {
-                    @field(data, entry.name) = std.enums.fromInt(entry.type, @byteSwap(value)) orelse return StructReadError.InvalidData;
+                    @field(data, entry_name) = std.enums.fromInt(EntryType, @byteSwap(value)) orelse return StructReadError.InvalidData;
                 } else {
-                    _ = std.enums.fromInt(entry.type, value) orelse return StructReadError.InvalidData;
+                    _ = std.enums.fromInt(EntryType, value) orelse return StructReadError.InvalidData;
                 }
             },
             .array => |array| {
                 if (array.child != u8) {
-                    @compileError("Add support for type " ++ @typeName(T) ++ "." ++ @typeName(entry.type) ++ " in swapFieldBytes");
+                    @compileError("Add support for type " ++ @typeName(T) ++ "." ++ @typeName(EntryType) ++ " in swapFieldBytes");
                 }
             },
             .bool => {},
             else => {
-                @compileError("Add support for type " ++ @typeName(T) ++ "." ++ @typeName(entry.type) ++ " in swapFieldBytes");
+                @compileError("Add support for type " ++ @typeName(T) ++ "." ++ @typeName(EntryType) ++ " in swapFieldBytes");
             },
         }
     }

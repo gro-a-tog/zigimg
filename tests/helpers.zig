@@ -9,7 +9,7 @@ threadlocal var threaded_io: ?std.Io.Threaded = null;
 
 pub fn getTestIo() std.Io {
     if (threaded_io == null) {
-        threaded_io = std.Io.Threaded.init(std.testing.allocator);
+        threaded_io = std.Io.Threaded.init(std.testing.allocator, .{});
     }
     return threaded_io.?.io();
 }
@@ -40,8 +40,8 @@ pub inline fn expectApproxEqRel(actual: anytype, expected: anytype, tolerance: a
     return try std.testing.expectApproxEqRel(expected, actual, tolerance);
 }
 
-pub fn testOpenFile(file_path: []const u8) !std.fs.File {
-    return std.fs.cwd().openFile(file_path, .{}) catch |err|
+pub fn testOpenFile(file_path: []const u8, sio: std.Io) !std.Io.File {
+    return std.Io.Dir.cwd().openFile(sio, file_path, .{}) catch |err|
         if (err == error.FileNotFound) return error.SkipZigTest else return err;
 }
 
@@ -50,7 +50,7 @@ pub fn testImageFromFile(image_path: []const u8, buffer: []u8) !zigimg.Image {
         if (err == error.FileNotFound) return error.SkipZigTest else return err;
 }
 
-pub fn testReadFile(file_path: []const u8, buffer: []u8) ![]u8 {
-    return std.fs.cwd().readFile(file_path, buffer) catch |err|
+pub fn testReadFile(file_path: []const u8, sio: std.Io, buffer: []u8) ![]u8 {
+    return std.Io.Dir.cwd().readFile(sio, file_path, buffer) catch |err|
         if (err == error.FileNotFound) return error.SkipZigTest else return err;
 }

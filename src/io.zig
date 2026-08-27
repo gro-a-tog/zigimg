@@ -5,11 +5,11 @@ pub const DEFAULT_BUFFER_SIZE = 4096;
 
 pub const ReadStream = union(enum) {
     memory: std.Io.Reader,
-    file: std.fs.File.Reader,
+    file: std.Io.File.Reader,
 
     pub const Error = SeekError || EndPosError || std.Io.Reader.Error || std.Io.Reader.StreamError;
-    pub const SeekError = std.fs.File.Reader.SeekError;
-    pub const EndPosError = std.fs.File.Reader.SizeError;
+    pub const SeekError = std.Io.File.Reader.SeekError;
+    pub const EndPosError = std.Io.File.Reader.SizeError;
 
     pub fn initMemory(buffer: []const u8) ReadStream {
         return .{
@@ -17,7 +17,7 @@ pub const ReadStream = union(enum) {
         };
     }
 
-    pub fn initFile(file: std.fs.File, io: std.Io, buffer: []u8) ReadStream {
+    pub fn initFile(file: std.Io.File, io: std.Io, buffer: []u8) ReadStream {
         return .{
             .file = file.reader(io, buffer),
         };
@@ -58,7 +58,7 @@ pub const ReadStream = union(enum) {
             .memory => |*memory| {
                 const new_pos: i64 = @as(i64, @intCast(memory.seek)) + offset;
                 if (new_pos < 0 or new_pos >= memory.end) {
-                    return std.fs.File.SeekError.Unseekable;
+                    return std.Io.File.SeekError.Unseekable;
                 }
 
                 memory.seek = @intCast(new_pos);
@@ -75,11 +75,11 @@ pub const ReadStream = union(enum) {
                     new_pos = @as(i64, @intCast(file_reader.pos)) + offset;
 
                     const file_size = file_reader.getSize() catch {
-                        return std.fs.File.SeekError.Unseekable;
+                        return std.Io.File.SeekError.Unseekable;
                     };
 
                     if (new_pos < 0 or new_pos >= file_size) {
-                        return std.fs.File.SeekError.Unseekable;
+                        return std.Io.File.SeekError.Unseekable;
                     }
 
                     file_reader.pos = @intCast(new_pos);
@@ -105,10 +105,10 @@ pub const ReadStream = union(enum) {
 
 pub const WriteStream = union(enum) {
     memory: std.Io.Writer,
-    file: std.fs.File.Writer,
+    file: std.Io.File.Writer,
 
     pub const Error = SeekError || std.Io.Writer.Error;
-    pub const SeekError = std.fs.File.SeekError || std.Io.Writer.Error;
+    pub const SeekError = std.Io.File.SeekError || std.Io.Writer.Error;
 
     pub fn initMemory(buffer: []u8) WriteStream {
         return .{
@@ -116,9 +116,9 @@ pub const WriteStream = union(enum) {
         };
     }
 
-    pub fn initFile(file: std.fs.File, buffer: []u8) WriteStream {
+    pub fn initFile(file: std.Io.File, io: std.Io, buffer: []u8) WriteStream {
         return .{
-            .file = file.writer(buffer),
+            .file = file.writer(io, buffer),
         };
     }
 
@@ -202,7 +202,7 @@ pub fn BitReader(comptime endian: std.builtin.Endian) type {
         }
 
         fn initBits(comptime T: type, out: anytype, num: u16) Bits(T) {
-            const UT = std.meta.Int(.unsigned, @bitSizeOf(T));
+            const UT = @Int(.unsigned, @bitSizeOf(T));
             return .{
                 @bitCast(@as(UT, @intCast(out))),
                 num,
@@ -231,7 +231,7 @@ pub fn BitReader(comptime endian: std.builtin.Endian) type {
         ///  containing them in the least significant end, and the number of bits successfully
         ///  read. Reaching the end of the stream is not an error.
         pub fn readBitsTuple(self: *@This(), comptime T: type, num: u16) !Bits(T) {
-            const UT = std.meta.Int(.unsigned, @bitSizeOf(T));
+            const UT = @Int(.unsigned, @bitSizeOf(T));
             const U = if (@bitSizeOf(T) < 8) u8 else UT; //it is a pain to work with <u8
 
             //dump any bits in our buffer first
@@ -421,7 +421,7 @@ pub fn BitWriter(comptime endian: std.builtin.Endian) type {
         ///  are enough to fill a byte.
         pub fn writeBits(self: *@This(), value: anytype, num: u16) !void {
             const T = @TypeOf(value);
-            const UT = std.meta.Int(.unsigned, @bitSizeOf(T));
+            const UT = @Int(.unsigned, @bitSizeOf(T));
             const U = if (@bitSizeOf(T) < 8) u8 else UT; //<u8 is a pain to work with
 
             var in: U = @as(UT, @bitCast(value));
@@ -504,8 +504,8 @@ pub fn BitWriter(comptime endian: std.builtin.Endian) type {
 }
 
 test "BitWriter: api coverage" {
-    var mem_be = [_]u8{0} ** 2;
-    var mem_le = [_]u8{0} ** 2;
+    var mem_be: [2]u8 = @splat(0);
+    var mem_le: [2]u8 = @splat(0);
 
     var mem_out_be = std.Io.Writer.fixed(mem_be[0..]);
     var bit_stream_be: BitWriter(.big) = .{

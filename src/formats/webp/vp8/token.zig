@@ -7,7 +7,7 @@ const probs = @import("probs.zig");
 
 /// Zigzag scan order for 4x4 blocks (RFC 6386)
 pub const zigzag = [16]u8{
-    0, 1, 4,  8, 5,  2,  3,  6,
+    0, 1,  4,  8,  5, 2,  3,  6,
     9, 12, 13, 10, 7, 11, 14, 15,
 };
 

@@ -7,12 +7,12 @@ const valid_header_data = png.magic_header ++ "\x00\x00\x00\x0d" ++ png.Chunks.I
     "\x00\x00\x00\xff\x00\x00\x00\x75\x08\x06\x00\x00\x01\xf6\x24\x07\xe2";
 
 test "png: Should error on non PNG images" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
-    const file = try helpers.testOpenFile(helpers.fixtures_path ++ "bmp/simple_v4.bmp");
-    defer file.close();
+    const file = try helpers.testOpenFile(helpers.fixtures_path ++ "bmp/simple_v4.bmp", io);
+    defer file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
@@ -114,12 +114,12 @@ fn testHeaderWithInvalidValue(buffer: []u8, position: usize, val: u8) !void {
 test "png: Indexed PNG with transparency (Aseprite output)" {
     // mlarouche: While the full test suite already test this image, I like having a smaller test that I can verify
     // some specific info myself
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
-    const file = try helpers.testOpenFile(helpers.fixtures_path ++ "png/aseprite_indexed_transparent.png");
-    defer file.close();
+    const file = try helpers.testOpenFile(helpers.fixtures_path ++ "png/aseprite_indexed_transparent.png", io);
+    defer file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
@@ -175,7 +175,7 @@ pub const CheckTrnsPresentProcessor = struct {
 };
 
 test "png: Don't write tRNS chunk in indexed format when there is no alpha" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
@@ -192,15 +192,15 @@ test "png: Don't write tRNS chunk in indexed format when there is no alpha" {
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     const image_file_name = "zigimg_png_indexed_no_trns.png";
-    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, write_buffer[0..], zigimg.Image.EncoderOptions{
+    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, io, write_buffer[0..], zigimg.Image.EncoderOptions{
         .png = .{},
     });
     defer {
-        std.fs.cwd().deleteFile(image_file_name) catch {};
+        std.Io.Dir.cwd().deleteFile(io, image_file_name) catch {};
     }
 
-    const read_file = try helpers.testOpenFile(image_file_name);
-    defer read_file.close();
+    const read_file = try helpers.testOpenFile(image_file_name, io);
+    defer read_file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);
@@ -219,7 +219,7 @@ test "png: Don't write tRNS chunk in indexed format when there is no alpha" {
 }
 
 test "png: Write tRNS chunk in indexed format only when alpha is present" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
@@ -236,15 +236,15 @@ test "png: Write tRNS chunk in indexed format only when alpha is present" {
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     const image_file_name = "zigimg_png_indexed_trns.png";
-    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, write_buffer[0..], zigimg.Image.EncoderOptions{
+    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, io, write_buffer[0..], zigimg.Image.EncoderOptions{
         .png = .{},
     });
     defer {
-        std.fs.cwd().deleteFile(image_file_name) catch {};
+        std.Io.Dir.cwd().deleteFile(io, image_file_name) catch {};
     }
 
-    const read_file = try helpers.testOpenFile(image_file_name);
-    defer read_file.close();
+    const read_file = try helpers.testOpenFile(image_file_name, io);
+    defer read_file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);
@@ -263,7 +263,7 @@ test "png: Write tRNS chunk in indexed format only when alpha is present" {
 }
 
 test "png: Write indexed1 format" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
@@ -288,13 +288,13 @@ test "png: Write indexed1 format" {
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     const image_file_name = "zigimg_png_indexed1.png";
-    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, write_buffer[0..], .{ .png = .{} });
+    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, io, write_buffer[0..], .{ .png = .{} });
     defer {
-        std.fs.cwd().deleteFile(image_file_name) catch {};
+        std.Io.Dir.cwd().deleteFile(io, image_file_name) catch {};
     }
 
-    const read_file = try helpers.testOpenFile(image_file_name);
-    defer read_file.close();
+    const read_file = try helpers.testOpenFile(image_file_name, io);
+    defer read_file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);
@@ -321,7 +321,7 @@ test "png: Write indexed1 format" {
 }
 
 test "png: Write indexed2 format" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
@@ -346,13 +346,13 @@ test "png: Write indexed2 format" {
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     const image_file_name = "zigimg_png_indexed2.png";
-    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, write_buffer[0..], .{ .png = .{} });
+    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, io, write_buffer[0..], .{ .png = .{} });
     defer {
-        std.fs.cwd().deleteFile(image_file_name) catch {};
+        std.Io.Dir.cwd().deleteFile(io, image_file_name) catch {};
     }
 
-    const read_file = try helpers.testOpenFile(image_file_name);
-    defer read_file.close();
+    const read_file = try helpers.testOpenFile(image_file_name, io);
+    defer read_file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);
@@ -379,7 +379,7 @@ test "png: Write indexed2 format" {
 }
 
 test "png: Write indexed4 format" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
@@ -404,13 +404,13 @@ test "png: Write indexed4 format" {
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     const image_file_name = "zigimg_png_indexed4.png";
-    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, write_buffer[0..], .{ .png = .{} });
+    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, io, write_buffer[0..], .{ .png = .{} });
     defer {
-        std.fs.cwd().deleteFile(image_file_name) catch {};
+        std.Io.Dir.cwd().deleteFile(io, image_file_name) catch {};
     }
 
-    const read_file = try helpers.testOpenFile(image_file_name);
-    defer read_file.close();
+    const read_file = try helpers.testOpenFile(image_file_name, io);
+    defer read_file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);
@@ -437,7 +437,7 @@ test "png: Write indexed4 format" {
 }
 
 test "png: Write indexed8 format" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
@@ -462,13 +462,13 @@ test "png: Write indexed8 format" {
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     const image_file_name = "zigimg_png_indexed8.png";
-    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, write_buffer[0..], .{ .png = .{} });
+    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, io, write_buffer[0..], .{ .png = .{} });
     defer {
-        std.fs.cwd().deleteFile(image_file_name) catch {};
+        std.Io.Dir.cwd().deleteFile(io, image_file_name) catch {};
     }
 
-    const read_file = try helpers.testOpenFile(image_file_name);
-    defer read_file.close();
+    const read_file = try helpers.testOpenFile(image_file_name, io);
+    defer read_file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);
@@ -495,7 +495,7 @@ test "png: Write indexed8 format" {
 }
 
 test "png: Write grayscale1 format" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
@@ -511,13 +511,13 @@ test "png: Write grayscale1 format" {
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     const image_file_name = "zigimg_png_grayscale1.png";
-    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, write_buffer[0..], .{ .png = .{} });
+    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, io, write_buffer[0..], .{ .png = .{} });
     defer {
-        std.fs.cwd().deleteFile(image_file_name) catch {};
+        std.Io.Dir.cwd().deleteFile(io, image_file_name) catch {};
     }
 
-    const read_file = try helpers.testOpenFile(image_file_name);
-    defer read_file.close();
+    const read_file = try helpers.testOpenFile(image_file_name, io);
+    defer read_file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);
@@ -537,7 +537,7 @@ test "png: Write grayscale1 format" {
 }
 
 test "png: Write grayscale2 format" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
@@ -553,13 +553,13 @@ test "png: Write grayscale2 format" {
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     const image_file_name = "zigimg_png_grayscale2.png";
-    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, write_buffer[0..], .{ .png = .{} });
+    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, io, write_buffer[0..], .{ .png = .{} });
     defer {
-        std.fs.cwd().deleteFile(image_file_name) catch {};
+        std.Io.Dir.cwd().deleteFile(io, image_file_name) catch {};
     }
 
-    const read_file = try helpers.testOpenFile(image_file_name);
-    defer read_file.close();
+    const read_file = try helpers.testOpenFile(image_file_name, io);
+    defer read_file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);
@@ -579,7 +579,7 @@ test "png: Write grayscale2 format" {
 }
 
 test "png: Write grayscale4 format" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
@@ -595,13 +595,13 @@ test "png: Write grayscale4 format" {
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     const image_file_name = "zigimg_png_grayscale4.png";
-    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, write_buffer[0..], .{ .png = .{} });
+    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, io, write_buffer[0..], .{ .png = .{} });
     defer {
-        std.fs.cwd().deleteFile(image_file_name) catch {};
+        std.Io.Dir.cwd().deleteFile(io, image_file_name) catch {};
     }
 
-    const read_file = try helpers.testOpenFile(image_file_name);
-    defer read_file.close();
+    const read_file = try helpers.testOpenFile(image_file_name, io);
+    defer read_file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);
@@ -621,7 +621,7 @@ test "png: Write grayscale4 format" {
 }
 
 test "png: Write grayscale8 format" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
@@ -637,13 +637,13 @@ test "png: Write grayscale8 format" {
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     const image_file_name = "zigimg_png_grayscale8.png";
-    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, write_buffer[0..], .{ .png = .{} });
+    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, io, write_buffer[0..], .{ .png = .{} });
     defer {
-        std.fs.cwd().deleteFile(image_file_name) catch {};
+        std.Io.Dir.cwd().deleteFile(io, image_file_name) catch {};
     }
 
-    const read_file = try helpers.testOpenFile(image_file_name);
-    defer read_file.close();
+    const read_file = try helpers.testOpenFile(image_file_name, io);
+    defer read_file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);
@@ -663,7 +663,7 @@ test "png: Write grayscale8 format" {
 }
 
 test "png: Write grayscale8Alpha format" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
@@ -680,13 +680,13 @@ test "png: Write grayscale8Alpha format" {
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     const image_file_name = "zigimg_png_grayscale8Alpha.png";
-    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, write_buffer[0..], .{ .png = .{} });
+    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, io, write_buffer[0..], .{ .png = .{} });
     defer {
-        std.fs.cwd().deleteFile(image_file_name) catch {};
+        std.Io.Dir.cwd().deleteFile(io, image_file_name) catch {};
     }
 
-    const read_file = try helpers.testOpenFile(image_file_name);
-    defer read_file.close();
+    const read_file = try helpers.testOpenFile(image_file_name, io);
+    defer read_file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);
@@ -707,7 +707,7 @@ test "png: Write grayscale8Alpha format" {
 }
 
 test "png: Write grayscale16 format" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
@@ -723,13 +723,13 @@ test "png: Write grayscale16 format" {
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     const image_file_name = "zigimg_png_grayscale16.png";
-    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, write_buffer[0..], .{ .png = .{} });
+    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, io, write_buffer[0..], .{ .png = .{} });
     defer {
-        std.fs.cwd().deleteFile(image_file_name) catch {};
+        std.Io.Dir.cwd().deleteFile(io, image_file_name) catch {};
     }
 
-    const read_file = try helpers.testOpenFile(image_file_name);
-    defer read_file.close();
+    const read_file = try helpers.testOpenFile(image_file_name, io);
+    defer read_file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);
@@ -749,7 +749,7 @@ test "png: Write grayscale16 format" {
 }
 
 test "png: Write grayscale16Alpha format" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
@@ -766,13 +766,13 @@ test "png: Write grayscale16Alpha format" {
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     const image_file_name = "zigimg_png_grayscale16Alpha.png";
-    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, write_buffer[0..], .{ .png = .{} });
+    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, io, write_buffer[0..], .{ .png = .{} });
     defer {
-        std.fs.cwd().deleteFile(image_file_name) catch {};
+        std.Io.Dir.cwd().deleteFile(io, image_file_name) catch {};
     }
 
-    const read_file = try helpers.testOpenFile(image_file_name);
-    defer read_file.close();
+    const read_file = try helpers.testOpenFile(image_file_name, io);
+    defer read_file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);
@@ -793,7 +793,7 @@ test "png: Write grayscale16Alpha format" {
 }
 
 test "png: Write rgb24 format" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
@@ -811,13 +811,13 @@ test "png: Write rgb24 format" {
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     const image_file_name = "zigimg_png_rgb24.png";
-    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, write_buffer[0..], .{ .png = .{} });
+    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, io, write_buffer[0..], .{ .png = .{} });
     defer {
-        std.fs.cwd().deleteFile(image_file_name) catch {};
+        std.Io.Dir.cwd().deleteFile(io, image_file_name) catch {};
     }
 
-    const read_file = try helpers.testOpenFile(image_file_name);
-    defer read_file.close();
+    const read_file = try helpers.testOpenFile(image_file_name, io);
+    defer read_file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);
@@ -839,7 +839,7 @@ test "png: Write rgb24 format" {
 }
 
 test "png: Write rgba32 format" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
@@ -858,13 +858,13 @@ test "png: Write rgba32 format" {
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     const image_file_name = "zigimg_png_rgba32.png";
-    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, write_buffer[0..], .{ .png = .{} });
+    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, io, write_buffer[0..], .{ .png = .{} });
     defer {
-        std.fs.cwd().deleteFile(image_file_name) catch {};
+        std.Io.Dir.cwd().deleteFile(io, image_file_name) catch {};
     }
 
-    const read_file = try helpers.testOpenFile(image_file_name);
-    defer read_file.close();
+    const read_file = try helpers.testOpenFile(image_file_name, io);
+    defer read_file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);
@@ -887,7 +887,7 @@ test "png: Write rgba32 format" {
 }
 
 test "png: Write rgb48 format" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
@@ -905,13 +905,13 @@ test "png: Write rgb48 format" {
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     const image_file_name = "zigimg_png_rgb48.png";
-    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, write_buffer[0..], .{ .png = .{} });
+    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, io, write_buffer[0..], .{ .png = .{} });
     defer {
-        std.fs.cwd().deleteFile(image_file_name) catch {};
+        std.Io.Dir.cwd().deleteFile(io, image_file_name) catch {};
     }
 
-    const read_file = try helpers.testOpenFile(image_file_name);
-    defer read_file.close();
+    const read_file = try helpers.testOpenFile(image_file_name, io);
+    defer read_file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);
@@ -933,7 +933,7 @@ test "png: Write rgb48 format" {
 }
 
 test "png: Write rgba64 format" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
@@ -952,13 +952,13 @@ test "png: Write rgba64 format" {
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     const image_file_name = "zigimg_png_rgba64.png";
-    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, write_buffer[0..], .{ .png = .{} });
+    try source_image.writeToFilePath(helpers.zigimg_test_allocator, image_file_name, io, write_buffer[0..], .{ .png = .{} });
     defer {
-        std.fs.cwd().deleteFile(image_file_name) catch {};
+        std.Io.Dir.cwd().deleteFile(io, image_file_name) catch {};
     }
 
-    const read_file = try helpers.testOpenFile(image_file_name);
-    defer read_file.close();
+    const read_file = try helpers.testOpenFile(image_file_name, io);
+    defer read_file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(read_file, io, read_buffer[0..]);
@@ -986,19 +986,19 @@ test "png: Official Test Suite" {
 
 // Useful to quickly test everything on full dir of images
 pub fn testWithDir(directory: []const u8, test_md5_signature: bool) !void {
-    var test_dir_opt = std.fs.cwd().openDir(directory, .{ .access_sub_paths = false, .follow_symlinks = false, .iterate = true }) catch null;
-    if (test_dir_opt) |*test_dir| {
-        defer test_dir.close();
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
+    defer t_io.deinit();
+    const io = t_io.io();
 
-        var t_io = std.Io.Threaded.init(std.testing.allocator);
-        defer t_io.deinit();
-        const io = t_io.io();
+    var test_dir_opt = std.Io.Dir.cwd().openDir(io, directory, .{ .access_sub_paths = false, .follow_symlinks = false, .iterate = true }) catch null;
+    if (test_dir_opt) |*test_dir| {
+        defer test_dir.close(io);
 
         var it = test_dir.iterate();
         if (test_md5_signature) {
             std.debug.print("\n", .{});
         }
-        while (try it.next()) |entry| {
+        while (try it.next(io)) |entry| {
             if (entry.kind != .file or !std.mem.eql(u8, std.fs.path.extension(entry.name), ".png")) {
                 continue;
             }
@@ -1007,8 +1007,8 @@ pub fn testWithDir(directory: []const u8, test_md5_signature: bool) !void {
                 std.debug.print("Testing file {s} ... ", .{entry.name});
             }
 
-            var test_file = try test_dir.openFile(entry.name, .{ .mode = .read_only });
-            defer test_file.close();
+            var test_file = try test_dir.openFile(io, entry.name, .{ .mode = .read_only });
+            defer test_file.close(io);
 
             var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
             var read_stream = zigimg.io.ReadStream.initFile(test_file, io, read_buffer[0..]);
@@ -1049,8 +1049,8 @@ pub fn testWithDir(directory: []const u8, test_md5_signature: bool) !void {
             @memcpy(test_data_name[len - 3 .. len], "tsd");
 
             // Read test data and check with it
-            if (test_dir.openFile(test_data_name[0..len], .{ .mode = .read_only })) |test_data_file| {
-                defer test_data_file.close();
+            if (test_dir.openFile(io, test_data_name[0..len], .{ .mode = .read_only })) |test_data_file| {
+                defer test_data_file.close(io);
 
                 var test_read_buffer: [512]u8 = undefined;
                 var test_file_reader = test_data_file.reader(io, test_read_buffer[0..]);
@@ -1066,7 +1066,7 @@ pub fn testWithDir(directory: []const u8, test_md5_signature: bool) !void {
                 try std.testing.expectEqualSlices(u8, expected_md5[0..], md5_val[0..]); // catch std.debug.print("MD5 Expected: {s} Got {s}\n", .{std.fmt.fmtSliceHexUpper(expected_md5[0..]), std.fmt.fmtSliceHexUpper(md5_val[0..])});
             } else |_| {
                 // If there is no test data assume test is correct and write it out
-                try writeTestData(test_dir, test_data_name[0..len], &result, md5_val[0..]);
+                try writeTestData(test_dir, io, test_data_name[0..len], &result, md5_val[0..]);
             }
 
             if (test_md5_signature) {
@@ -1075,19 +1075,19 @@ pub fn testWithDir(directory: []const u8, test_md5_signature: bool) !void {
 
             // Write Raw bytes
             // std.mem.copyForwards(u8, tst_data_name[len - 3 .. len + 1], "data");
-            // var rawoutput = try idir.createFile(tst_data_name[0 .. len + 1], .{});
-            // defer rawoutput.close();
+            // var rawoutput = try idir.createFile(io, tst_data_name[0 .. len + 1], .{});
+            // defer rawoutput.close(io);
             // try rawoutput.writeAll(result_bytes);
         }
     }
 }
 
-fn writeTestData(dir: *std.fs.Dir, test_data_name: []const u8, result: *zigimg.color.PixelStorage, md5_value: []const u8) !void {
-    var test_output = try dir.createFile(test_data_name, .{});
-    defer test_output.close();
+fn writeTestData(dir: *std.Io.Dir, io: anytype, test_data_name: []const u8, result: *zigimg.color.PixelStorage, md5_value: []const u8) !void {
+    var test_output = try dir.createFile(io, test_data_name, .{});
+    defer test_output.close(io);
 
     var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-    var file_writer = test_output.writer(write_buffer[0..]);
+    var file_writer = test_output.writer(io, write_buffer[0..]);
     var writer = &file_writer.interface;
 
     try writer.print("{s}\n{X}", .{ @tagName(result.*), md5_value });
@@ -1096,20 +1096,20 @@ fn writeTestData(dir: *std.fs.Dir, test_data_name: []const u8, result: *zigimg.c
 }
 
 test "png: InfoProcessor on Png Test suite" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
     const directory = helpers.fixtures_path ++ "png/";
 
-    var test_dir_opt = std.fs.cwd().openDir(directory, .{ .access_sub_paths = false, .follow_symlinks = false, .iterate = true }) catch null;
+    var test_dir_opt = std.Io.Dir.cwd().openDir(io, directory, .{ .access_sub_paths = false, .follow_symlinks = false, .iterate = true }) catch null;
     if (test_dir_opt) |*test_dir| {
-        defer test_dir.close();
+        defer test_dir.close(io);
         var it = test_dir.iterate();
 
         var info_buffer: [16384]u8 = undefined;
 
-        while (try it.next()) |entry| {
+        while (try it.next(io)) |entry| {
             if (entry.kind != .file or !std.mem.eql(u8, std.fs.path.extension(entry.name), ".png")) {
                 continue;
             }
@@ -1117,8 +1117,8 @@ test "png: InfoProcessor on Png Test suite" {
             var info_stream = zigimg.io.WriteStream.initMemory(info_buffer[0..]);
             var options = png.InfoProcessor.PngInfoOptions.init(png.InfoProcessor.init(info_stream.writer()));
 
-            var test_file = try test_dir.openFile(entry.name, .{ .mode = .read_only });
-            defer test_file.close();
+            var test_file = try test_dir.openFile(io, entry.name, .{ .mode = .read_only });
+            defer test_file.close(io);
 
             var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
             var read_stream = zigimg.io.ReadStream.initFile(test_file, io, read_buffer[0..]);
@@ -1135,8 +1135,8 @@ test "png: InfoProcessor on Png Test suite" {
             @memcpy(test_data_name[len - 4 .. len], "info");
 
             // Read test data and check with it
-            if (test_dir.openFile(test_data_name[0..len], .{ .mode = .read_only })) |test_data_file| {
-                defer test_data_file.close();
+            if (test_dir.openFile(io, test_data_name[0..len], .{ .mode = .read_only })) |test_data_file| {
+                defer test_data_file.close(io);
 
                 var expected_data_buffer: [16384]u8 = undefined;
 
@@ -1149,11 +1149,11 @@ test "png: InfoProcessor on Png Test suite" {
                 try std.testing.expectEqualSlices(u8, expected_data_buffer[0..loaded], info_buffer[0..loaded]);
             } else |_| {
                 // If there is no test data assume test is correct and write it out
-                var test_output_file = try test_dir.createFile(test_data_name[0..len], .{});
-                defer test_output_file.close();
+                var test_output_file = try test_dir.createFile(io, test_data_name[0..len], .{});
+                defer test_output_file.close(io);
 
                 var write_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
-                var file_writer = test_output_file.writer(write_buffer[0..]);
+                var file_writer = test_output_file.writer(io, write_buffer[0..]);
                 var writer = &file_writer.interface;
 
                 try writer.writeAll(info_buffer[0..@intCast(info_stream.getPos())]);

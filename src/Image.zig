@@ -9,7 +9,7 @@ const utils = @import("utils.zig");
 
 width: usize = 0,
 height: usize = 0,
-pixels: color.PixelStorage = .{ .invalid = void{} },
+pixels: color.PixelStorage = .{ .invalid = {} },
 animation: Animation = .{},
 
 const Image = @This();
@@ -73,7 +73,7 @@ pub const WriteError = Error ||
     std.mem.Allocator.Error ||
     io.ReadStream.Error ||
     io.WriteStream.Error ||
-    std.fs.File.OpenError ||
+    std.Io.File.OpenError ||
     error{ EndOfStream, InvalidData, UnfinishedBits };
 
 pub const ConvertError = Error ||
@@ -92,7 +92,7 @@ pub const AnimationFrame = struct {
 };
 
 pub const Animation = struct {
-    frames: FrameList = .{},
+    frames: FrameList = .empty,
     loop_count: i32 = AnimationLoopInfinite,
 
     pub const FrameList = std.ArrayList(AnimationFrame);
@@ -112,18 +112,18 @@ pub const Animation = struct {
 const FormatInteraceFnType = *const fn () FormatInterface;
 
 const all_interface_funcs = blk: {
-    const all_formats_delcs = std.meta.declarations(SupportedFormats);
+    const all_formats_decl_names = @typeInfo(SupportedFormats).@"struct".decl_names;
     var result: []const FormatInteraceFnType = &[0]FormatInteraceFnType{};
-    for (all_formats_delcs) |decl| {
-        const decl_value = @field(SupportedFormats, decl.name);
+    for (all_formats_decl_names) |decl_name| {
+        const decl_value = @field(SupportedFormats, decl_name);
         const entry_type = @TypeOf(decl_value);
         if (entry_type == type) {
             const entry_type_info = @typeInfo(decl_value);
             if (entry_type_info == .@"struct") {
-                for (entry_type_info.@"struct".decls) |struct_entry| {
-                    if (std.mem.eql(u8, struct_entry.name, "formatInterface")) {
+                for (entry_type_info.@"struct".decl_names) |struct_decl_name| {
+                    if (std.mem.eql(u8, struct_decl_name, "formatInterface")) {
                         result = result ++ [_]FormatInteraceFnType{
-                            @field(decl_value, struct_entry.name),
+                            @field(decl_value, struct_decl_name),
                         };
                         break;
                     }
@@ -142,14 +142,14 @@ pub fn deinit(self: *Image, allocator: std.mem.Allocator) void {
 
 /// Detect which image format is used by the file path
 pub fn detectFormatFromFilePath(file_path: []const u8, std_io: std.Io, read_buffer: []u8) !Format {
-    var file = try std.fs.cwd().openFile(file_path, .{});
-    defer file.close();
+    const file = try std.Io.Dir.cwd().openFile(std_io, file_path, .{});
+    defer file.close(std_io);
 
     return detectFormatFromFile(file, std_io, read_buffer);
 }
 
 /// Detect which image format is used by the file
-pub fn detectFormatFromFile(file: std.fs.File, std_io: std.Io, read_buffer: []u8) !Format {
+pub fn detectFormatFromFile(file: std.Io.File, std_io: std.Io, read_buffer: []u8) !Format {
     var read_stream = io.ReadStream.initFile(file, std_io, read_buffer);
     return internalDetectFormat(&read_stream);
 }
@@ -162,14 +162,14 @@ pub fn detectFormatFromMemory(buffer: []const u8) !Format {
 
 /// Load an image from a file path
 pub fn fromFilePath(allocator: std.mem.Allocator, file_path: []const u8, std_io: std.Io, read_buffer: []u8) !Image {
-    var file = try std.fs.cwd().openFile(file_path, .{});
-    defer file.close();
+    const file = try std.Io.Dir.cwd().openFile(std_io, file_path, .{});
+    defer file.close(std_io);
 
     return fromFile(allocator, file, std_io, read_buffer);
 }
 
-/// Load an image from a standard library std.fs.File
-pub fn fromFile(allocator: std.mem.Allocator, file: std.fs.File, std_io: std.Io, read_buffer: []u8) !Image {
+/// Load an image from a standard library std.Io.File
+pub fn fromFile(allocator: std.mem.Allocator, file: std.Io.File, std_io: std.Io, read_buffer: []u8) !Image {
     var read_stream = io.ReadStream.initFile(file, std_io, read_buffer);
     return internalRead(allocator, &read_stream);
 }
@@ -251,16 +251,16 @@ pub fn toManaged(self: Image, allocator: std.mem.Allocator) Managed {
 }
 
 /// Write the image to an image format to the specified path
-pub fn writeToFilePath(self: Image, allocator: std.mem.Allocator, file_path: []const u8, write_buffer: []u8, encoder_options: EncoderOptions) WriteError!void {
-    var file = try std.fs.cwd().createFile(file_path, .{});
-    defer file.close();
+pub fn writeToFilePath(self: Image, allocator: std.mem.Allocator, file_path: []const u8, std_io: std.Io, write_buffer: []u8, encoder_options: EncoderOptions) WriteError!void {
+    const file = try std.Io.Dir.cwd().createFile(std_io, file_path, .{});
+    defer file.close(std_io);
 
-    try self.writeToFile(allocator, file, write_buffer, encoder_options);
+    try self.writeToFile(allocator, file, std_io, write_buffer, encoder_options);
 }
 
-/// Write the image to an image format to the specified std.fs.File
-pub fn writeToFile(self: Image, allocator: std.mem.Allocator, file: std.fs.File, write_buffer: []u8, encoder_options: EncoderOptions) WriteError!void {
-    var write_stream = io.WriteStream.initFile(file, write_buffer);
+/// Write the image to an image format to the specified std.Io.File
+pub fn writeToFile(self: Image, allocator: std.mem.Allocator, file: std.Io.File, std_io: std.Io, write_buffer: []u8, encoder_options: EncoderOptions) WriteError!void {
+    var write_stream = io.WriteStream.initFile(file, std_io, write_buffer);
 
     try self.internalWrite(allocator, &write_stream, encoder_options);
 }
@@ -331,7 +331,7 @@ fn internalDetectFormat(read_stream: *io.ReadStream) !Format {
 
         const found = try formatInterface.formatDetect(read_stream);
         if (found) {
-            return @enumFromInt(format_index);
+            return @fromBackingInt(@intCast(format_index));
         }
     }
 
@@ -347,7 +347,7 @@ fn internalRead(allocator: std.mem.Allocator, read_stream: *io.ReadStream) !Imag
 fn internalWrite(self: Image, allocator: std.mem.Allocator, write_stream: *io.WriteStream, encoder_options: EncoderOptions) WriteError!void {
     const image_format = std.meta.activeTag(encoder_options);
 
-    var format_interface = try findImageInterfaceFromImageFormat(image_format);
+    const format_interface = try findImageInterfaceFromImageFormat(image_format);
 
     try format_interface.writeImage(allocator, write_stream, self, encoder_options);
 }
@@ -366,5 +366,5 @@ fn findImageInterfaceFromStream(read_stream: *io.ReadStream) !FormatInterface {
 }
 
 fn findImageInterfaceFromImageFormat(image_format: Format) !FormatInterface {
-    return all_interface_funcs[@intFromEnum(image_format)]();
+    return all_interface_funcs[@backingInt(image_format)]();
 }

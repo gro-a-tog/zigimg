@@ -206,9 +206,9 @@ const SegmentationParams = struct {
             .update_map = false,
             .update_data = false,
             .abs_delta = false,
-            .quantizer = [_]i8{0} ** 4,
-            .filter_strength = [_]i8{0} ** 4,
-            .tree_probs = [_]u8{255} ** 3,
+            .quantizer = @splat(0),
+            .filter_strength = @splat(0),
+            .tree_probs = @splat(255),
         };
 
         if (params.enabled) {
@@ -350,7 +350,7 @@ const Partitions = struct {
 
         var partitions = Partitions{
             .data = data[partition0_size..],
-            .sizes = [_]usize{0} ** 8,
+            .sizes = @splat(0),
             .count = num_partitions,
         };
 
@@ -684,12 +684,12 @@ const Decoder = struct {
             try self.applyLoopFilter(
                 header,
                 mb_filter_info,
-                y_plane_full,  // Use full buffer including padding
+                y_plane_full, // Use full buffer including padding
                 u_plane_full,
                 v_plane_full,
                 y_stride,
                 uv_stride,
-                y_padding,     // Offset to actual data start
+                y_padding, // Offset to actual data start
                 uv_padding,
                 mb_cols,
                 mb_rows,
@@ -753,10 +753,10 @@ const Decoder = struct {
                     // Filter macroblock edges (horizontal and vertical)
                     // For edge filters, we pass a slice starting 4 pixels before the edge
                     if (mb_x > 0) {
-                        filter.simpleHFilter16(y_plane_full[y_mb_offset - 4..], y_stride, edge_thresh);
+                        filter.simpleHFilter16(y_plane_full[y_mb_offset - 4 ..], y_stride, edge_thresh);
                     }
                     if (mb_y > 0) {
-                        filter.simpleVFilter16(y_plane_full[y_mb_offset - 4 * y_stride..], y_stride, edge_thresh);
+                        filter.simpleVFilter16(y_plane_full[y_mb_offset - 4 * y_stride ..], y_stride, edge_thresh);
                     }
 
                     // Filter inner edges if needed
@@ -773,12 +773,12 @@ const Decoder = struct {
                     // Filter macroblock edges
                     // For edge filters, we pass a slice starting 4 pixels before the edge
                     if (mb_x > 0) {
-                        filter.hFilter16(y_plane_full[y_mb_offset - 4..], y_stride, edge_thresh, ilevel, hev_t);
-                        filter.hFilter8(u_plane_full[uv_mb_offset - 4..], v_plane_full[uv_mb_offset - 4..], uv_stride, edge_thresh, ilevel, hev_t);
+                        filter.hFilter16(y_plane_full[y_mb_offset - 4 ..], y_stride, edge_thresh, ilevel, hev_t);
+                        filter.hFilter8(u_plane_full[uv_mb_offset - 4 ..], v_plane_full[uv_mb_offset - 4 ..], uv_stride, edge_thresh, ilevel, hev_t);
                     }
                     if (mb_y > 0) {
-                        filter.vFilter16(y_plane_full[y_mb_offset - 4 * y_stride..], y_stride, edge_thresh, ilevel, hev_t);
-                        filter.vFilter8(u_plane_full[uv_mb_offset - 4 * uv_stride..], v_plane_full[uv_mb_offset - 4 * uv_stride..], uv_stride, edge_thresh, ilevel, hev_t);
+                        filter.vFilter16(y_plane_full[y_mb_offset - 4 * y_stride ..], y_stride, edge_thresh, ilevel, hev_t);
+                        filter.vFilter8(u_plane_full[uv_mb_offset - 4 * uv_stride ..], v_plane_full[uv_mb_offset - 4 * uv_stride ..], uv_stride, edge_thresh, ilevel, hev_t);
                     }
 
                     // Filter inner edges if needed
@@ -850,7 +850,7 @@ const Decoder = struct {
         else
             2; // H_PRED
 
-        var sub_modes: [16]u8 = [_]u8{0} ** 16;
+        var sub_modes: [16]u8 = @splat(0);
 
         // Decode 4x4 sub-block modes if needed
         if (is_intra_4x4) {
@@ -951,8 +951,8 @@ const Decoder = struct {
         is_top_edge: bool,
     ) Image.ReadError![16]u8 {
         var modes: [16]u8 = undefined;
-        var left_modes: [4]u8 = [_]u8{probs.NUM_BMODES - 1} ** 4; // B_DC_PRED for edge
-        var top_modes: [4]u8 = [_]u8{probs.NUM_BMODES - 1} ** 4;
+        var left_modes: [4]u8 = @splat(probs.NUM_BMODES - 1); // B_DC_PRED for edge
+        var top_modes: [4]u8 = @splat(probs.NUM_BMODES - 1);
 
         // Initialize edge contexts
         if (!is_left_edge) {
@@ -1104,7 +1104,7 @@ const Decoder = struct {
 
         if (mode.is_intra_16x16) {
             // Decode Y2 (DC coefficients) if intra 16x16
-            var y2_coeffs: [16]i16 = [_]i16{0} ** 16;
+            var y2_coeffs: [16]i16 = @splat(0);
             const y2_bands = probabilities.getAllBands(1); // Block type 1 = Y2
             _ = try token.decodeCoeffs(
                 coeff_decoder,
@@ -1172,7 +1172,7 @@ const Decoder = struct {
             const y_bands = probabilities.getAllBands(0); // Block type 0 = Y (AC)
             var block_idx: usize = 0;
             while (block_idx < 16) : (block_idx += 1) {
-                var y_coeffs: [16]i16 = [_]i16{0} ** 16;
+                var y_coeffs: [16]i16 = @splat(0);
                 _ = try token.decodeCoeffs(
                     coeff_decoder,
                     &y_bands,
@@ -1209,7 +1209,7 @@ const Decoder = struct {
                 try apply4x4Prediction(y_dst[block_offset..], BPS, sub_mode, bx, by, is_left_edge, is_top_edge, y_buf[0..]);
 
                 // Decode coefficients
-                var y_coeffs: [16]i16 = [_]i16{0} ** 16;
+                var y_coeffs: [16]i16 = @splat(0);
                 _ = try token.decodeCoeffs(
                     coeff_decoder,
                     &y_bands,
@@ -1322,7 +1322,7 @@ const Decoder = struct {
         const uv_bands = probabilities.getAllBands(2); // Block type 2 = UV
         var uv_idx: usize = 0;
         while (uv_idx < 4) : (uv_idx += 1) {
-            var u_coeffs: [16]i16 = [_]i16{0} ** 16;
+            var u_coeffs: [16]i16 = @splat(0);
             _ = try token.decodeCoeffs(
                 coeff_decoder,
                 &uv_bands,
@@ -1341,7 +1341,7 @@ const Decoder = struct {
         // Decode V blocks
         uv_idx = 0;
         while (uv_idx < 4) : (uv_idx += 1) {
-            var v_coeffs: [16]i16 = [_]i16{0} ** 16;
+            var v_coeffs: [16]i16 = @splat(0);
             _ = try token.decodeCoeffs(
                 coeff_decoder,
                 &uv_bands,

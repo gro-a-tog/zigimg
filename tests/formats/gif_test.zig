@@ -4,12 +4,12 @@ const std = @import("std");
 const zigimg = @import("zigimg");
 
 test "Should error on non GIF images" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
-    const file = try helpers.testOpenFile(helpers.fixtures_path ++ "bmp/simple_v4.bmp");
-    defer file.close();
+    const file = try helpers.testOpenFile(helpers.fixtures_path ++ "bmp/simple_v4.bmp", io);
+    defer file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(file, io, read_buffer[0..]);
@@ -24,7 +24,7 @@ test "Should error on non GIF images" {
 const SINGLE_GIF_FILE_TEST = false;
 
 test "GIF test suite" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
@@ -35,8 +35,8 @@ test "GIF test suite" {
     var test_list: std.ArrayList([]const u8) = .empty;
     defer test_list.deinit(helpers.zigimg_test_allocator);
 
-    const test_list_file = try helpers.testOpenFile(helpers.fixtures_path ++ "gif/TESTS");
-    defer test_list_file.close();
+    const test_list_file = try helpers.testOpenFile(helpers.fixtures_path ++ "gif/TESTS", io);
+    defer test_list_file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(test_list_file, io, read_buffer[0..]);
@@ -72,12 +72,12 @@ test "GIF test suite" {
 }
 
 test "Rotating Earth GIF" {
-    var t_io = std.Io.Threaded.init(std.testing.allocator);
+    var t_io = std.Io.Threaded.init(std.testing.allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
-    const gif_input_file = try helpers.testOpenFile(helpers.fixtures_path ++ "gif/rotating_earth.gif");
-    defer gif_input_file.close();
+    const gif_input_file = try helpers.testOpenFile(helpers.fixtures_path ++ "gif/rotating_earth.gif", io);
+    defer gif_input_file.close(io);
 
     var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
     var read_stream = zigimg.io.ReadStream.initFile(gif_input_file, io, read_buffer[0..]);
@@ -227,7 +227,7 @@ const IniFile = struct {
 fn doGifTest(entry_name: []const u8) !void {
     std.debug.print("GIF test {s}... ", .{entry_name});
 
-    var t_io = std.Io.Threaded.init(helpers.zigimg_test_allocator);
+    var t_io = std.Io.Threaded.init(helpers.zigimg_test_allocator, .{});
     defer t_io.deinit();
     const io = t_io.io();
 
@@ -238,8 +238,8 @@ fn doGifTest(entry_name: []const u8) !void {
     const config_filename = try std.fmt.allocPrint(area_allocator, "{s}.conf", .{entry_name});
     const config_filepath = try std.fs.path.resolve(area_allocator, &[_][]const u8{ helpers.fixtures_path, "gif", config_filename });
 
-    const config_file = try helpers.testOpenFile(config_filepath);
-    defer config_file.close();
+    const config_file = try helpers.testOpenFile(config_filepath, io);
+    defer config_file.close(io);
 
     var config_ini = IniFile.init(helpers.zigimg_test_allocator);
     defer config_ini.deinit();
@@ -272,8 +272,8 @@ fn doGifTest(entry_name: []const u8) !void {
             return error.InvalidGifConfigFile;
 
         const gif_input_filepath = try std.fs.path.resolve(area_allocator, &[_][]const u8{ helpers.fixtures_path, "gif", input_filename.string });
-        const gif_input_file = try helpers.testOpenFile(gif_input_filepath);
-        defer gif_input_file.close();
+        const gif_input_file = try helpers.testOpenFile(gif_input_filepath, io);
+        defer gif_input_file.close(io);
 
         var read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
         var read_stream = zigimg.io.ReadStream.initFile(gif_input_file, io, read_buffer[0..]);
@@ -324,8 +324,8 @@ fn doGifTest(entry_name: []const u8) !void {
                 if (config_ini.getSection(current_frame)) |frame_section| {
                     const pixels_filename = frame_section.getValue("pixels") orelse return error.InvalidGifConfigFile;
                     const pixels_filepath = try std.fs.path.resolve(area_allocator, &[_][]const u8{ helpers.fixtures_path, "gif", pixels_filename.string });
-                    const pixels_file = try helpers.testOpenFile(pixels_filepath);
-                    defer pixels_file.close();
+                    const pixels_file = try helpers.testOpenFile(pixels_filepath, io);
+                    defer pixels_file.close(io);
 
                     var pixels_read_buffer: [zigimg.io.DEFAULT_BUFFER_SIZE]u8 = undefined;
                     var pixels_read_stream = zigimg.io.ReadStream.initFile(pixels_file, io, pixels_read_buffer[0..]);

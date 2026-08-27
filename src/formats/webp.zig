@@ -219,7 +219,7 @@ pub const WebP = struct {
         const alpha = try allocator.alloc(u8, pixel_count);
         errdefer allocator.free(alpha);
 
-        const compression: types.AlphaCompression = @enumFromInt(flags.compression);
+        const compression: types.AlphaCompression = @fromBackingInt(@intCast(flags.compression));
 
         switch (compression) {
             .uncompressed => {
@@ -252,7 +252,7 @@ pub const WebP = struct {
         }
 
         // Apply inverse filtering if needed
-        const filter: types.AlphaFilter = @enumFromInt(flags.filtering);
+        const filter: types.AlphaFilter = @fromBackingInt(@intCast(flags.filtering));
         try applyAlphaFilter(alpha, width, height, filter);
 
         return alpha;
