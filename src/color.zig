@@ -1,5 +1,11 @@
 const std = @import("std");
 const math = @import("math.zig");
+
+// Zig master: extern structs no longer have a well-defined bit layout for @bitCast,
+// so reinterpret through memory instead.
+pub inline fn byteCast(comptime T: type, value: anytype) T {
+    return std.mem.bytesToValue(T, std.mem.asBytes(&value));
+}
 const Allocator = std.mem.Allocator;
 const PixelFormat = @import("pixel_format.zig").PixelFormat;
 const TypeInfo = std.builtin.TypeInfo;
@@ -1614,11 +1620,11 @@ pub const CIEXYZAlpha = extern struct {
     a: f32 align(1) = 1.0,
 
     pub inline fn fromFloat4(value: math.float4) CIEXYZAlpha {
-        return @bitCast(value);
+        return byteCast(CIEXYZAlpha, value);
     }
 
     pub inline fn toFloat4(self: CIEXYZAlpha) math.float4 {
-        return @bitCast(self);
+        return byteCast(math.float4, self);
     }
 
     pub fn toXYZ(self: CIEXYZAlpha) CIEXYZ {
@@ -1772,11 +1778,11 @@ pub const CIELabAlpha = extern struct {
     }
 
     pub inline fn fromFloat4(value: math.float4) CIELabAlpha {
-        return @bitCast(value);
+        return byteCast(CIELabAlpha, value);
     }
 
     pub inline fn toFloat4(self: CIELabAlpha) math.float4 {
-        return @bitCast(self);
+        return byteCast(math.float4, self);
     }
 };
 
@@ -1992,11 +1998,11 @@ pub const CIELuvAlpha = extern struct {
     }
 
     pub inline fn fromFloat4(value: math.float4) CIELuvAlpha {
-        return @bitCast(value);
+        return byteCast(CIELuvAlpha, value);
     }
 
     pub inline fn toFloat4(self: CIELuvAlpha) math.float4 {
-        return @bitCast(self);
+        return byteCast(math.float4, self);
     }
 };
 
@@ -2222,11 +2228,11 @@ pub const HSLuvAlpha = extern struct {
     }
 
     pub inline fn fromFloat4(value: math.float4) CIELuvAlpha {
-        return @bitCast(value);
+        return byteCast(CIELuvAlpha, value);
     }
 
     pub inline fn toFloat4(self: CIELuvAlpha) math.float4 {
-        return @bitCast(self);
+        return byteCast(math.float4, self);
     }
 };
 
@@ -2328,11 +2334,11 @@ pub const OklabAlpha = extern struct {
     }
 
     pub inline fn fromFloat4(value: math.float4) OklabAlpha {
-        return @bitCast(value);
+        return byteCast(OklabAlpha, value);
     }
 
     pub inline fn toFloat4(self: OklabAlpha) math.float4 {
-        return @bitCast(self);
+        return byteCast(math.float4, self);
     }
 };
 
@@ -2782,7 +2788,7 @@ pub const RgbColorspace = struct {
         const all_ones: math.float4 = @splat(1.0);
 
         for (slice_rgba) |*rgba| {
-            const lab_alpha: CIELabAlpha = @bitCast(rgba.*);
+            const lab_alpha: CIELabAlpha = byteCast(CIELabAlpha, rgba.*);
 
             const xyza = lab_alpha.toXYZAlphaPrecomputedWhitePoint(white_point_xyz);
 
@@ -2860,7 +2866,7 @@ pub const RgbColorspace = struct {
         const all_ones: math.float4 = @splat(1.0);
 
         for (slice_rgba) |*rgba| {
-            const luv_alpha: CIELuvAlpha = @bitCast(rgba.*);
+            const luv_alpha: CIELuvAlpha = byteCast(CIELuvAlpha, rgba.*);
 
             const xyza = luv_alpha.toXYZAlphaPrecomputedWhitePoint(white_point_xyz);
 
@@ -2938,7 +2944,7 @@ pub const RgbColorspace = struct {
         const all_ones: math.float4 = @splat(1.0);
 
         for (slice_rgba) |*rgba| {
-            const lab_alpha: OklabAlpha = @bitCast(rgba.*);
+            const lab_alpha: OklabAlpha = byteCast(OklabAlpha, rgba.*);
 
             const xyza = lab_alpha.toXYZAlpha();
 
