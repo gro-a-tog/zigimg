@@ -78,6 +78,7 @@ zig build test
 | SUN           | ✔️            | ❌            |
 | TGA           | ✔️            | ✔️            |
 | TIFF          | ✔️ (Partial)  | ❌            |
+| WebP          | ✔️            | ❌            |
 | XBM           | ✔️            | ❌            |
 | XPM           | ❌            | ❌            |
 
@@ -185,6 +186,16 @@ Currently, this only supports a subset of PAMs where:
 #### Notes
 * Only the first IFD is decoded
 * Orientation tag is not supported yet
+
+### WebP - WebP image format
+
+* Supports lossy (VP8), lossless (VP8L) and extended (VP8X) files
+* Supports the alpha channel of lossy images (ALPH chunk), compressed or not, with all spatial filters
+* Supports animated files: every frame is decoded to a full RGBA32 canvas, taking blending and disposal into account
+* Lossy images are decoded to RGB24 (RGBA32 when there is an alpha channel), lossless images to RGBA32
+* Decoded pixels match libwebp bit for bit, including its "fancy" chroma upsampling of lossy images
+* ICC profile, EXIF and XMP metadata chunks are skipped
+* Encoding is not supported
 
 ### XBM - X BitMap format
 * Everything is supported

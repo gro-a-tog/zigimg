@@ -38,6 +38,7 @@ test {
     _ = @import("tests/formats/sgi_test.zig");
     _ = @import("tests/formats/tga_test.zig");
     _ = @import("tests/formats/tiff_test.zig");
+    _ = @import("tests/formats/webp_test.zig");
     _ = @import("tests/formats/farbfeld_test.zig");
     _ = @import("tests/formats/xbm_test.zig");
     _ = @import("tests/image_editor_test.zig");
