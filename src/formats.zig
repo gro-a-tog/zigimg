@@ -3,6 +3,7 @@ pub const farbfeld = @import("formats/farbfeld.zig");
 pub const gif = @import("formats/gif.zig");
 pub const iff = @import("formats/iff.zig");
 pub const jpeg = @import("formats/jpeg.zig");
+pub const jxl = @import("formats/jxl.zig");
 pub const pam = @import("formats/pam.zig");
 pub const netpbm = @import("formats/netpbm.zig");
 pub const pcx = @import("formats/pcx.zig");

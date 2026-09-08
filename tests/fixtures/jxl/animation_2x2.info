@@ -1,0 +1,25 @@
+width 2
+height 2
+channels 3
+sample_type u8
+bits_per_sample 8
+exponent_bits 0
+alpha_bits 0
+alpha_premultiplied 0
+orientation 1
+uses_original_profile 1
+num_extra_channels 0
+have_animation 1
+tps 100/1
+num_loops 0
+intensity_target 255
+color_space rgb
+white_point d65
+primaries srgb
+transfer_function srgb
+icc_size 504
+frame 0 duration_ms 500 is_last 0
+frame 1 duration_ms 500 is_last 0
+frame 2 duration_ms 500 is_last 0
+frame 3 duration_ms 500 is_last 1
+frames 4

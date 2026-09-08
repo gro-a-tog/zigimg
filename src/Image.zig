@@ -20,6 +20,7 @@ const SupportedFormats = struct {
     pub const gif = formats.gif.GIF;
     pub const iff = formats.iff.IFF;
     pub const jpeg = formats.jpeg.JPEG;
+    pub const jxl = formats.jxl.JXL;
     pub const pam = formats.pam.PAM;
     pub const pbm = formats.netpbm.PBM;
     pub const pcx = formats.pcx.PCX;
@@ -45,6 +46,7 @@ pub const EncoderOptions = union(Format) {
     gif: SupportedFormats.gif.EncoderOptions,
     iff: void,
     jpeg: SupportedFormats.jpeg.EncoderOptions,
+    jxl: void,
     pam: SupportedFormats.pam.EncoderOptions,
     pbm: SupportedFormats.pbm.EncoderOptions,
     pcx: SupportedFormats.pcx.EncoderOptions,
