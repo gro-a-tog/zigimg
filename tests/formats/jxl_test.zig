@@ -111,3 +111,63 @@ test "JPEG XL: invalid data" {
     try std.testing.expectError(error.InvalidData, openDecoder(jxl.CONTAINER_SIGNATURE ++ "junk"));
     try std.testing.expectError(error.EndOfStream, openDecoder(lossless_rgb_32x32[0..2]));
 }
+
+//------------------------------------------------------------------------------
+// Lossless (Modular) decoding against the libjxl dumps
+
+fn expectSamples(image: Image, width: usize, height: usize, format: zigimg.PixelFormat, expected: []const u8) !void {
+    try helpers.expectEq(image.width, width);
+    try helpers.expectEq(image.height, height);
+    try helpers.expectEq(std.meta.activeTag(image.pixels), format);
+    try std.testing.expectEqualSlices(u8, expected, image.pixels.asConstBytes());
+}
+
+fn expectLossless(comptime name: []const u8, width: usize, height: usize, format: zigimg.PixelFormat, comptime reference: []const u8) !void {
+    var image = try decode(@embedFile("../fixtures/jxl/" ++ name ++ ".jxl"));
+    defer image.deinit(helpers.zigimg_test_allocator);
+    try expectSamples(image, width, height, format, @embedFile("../fixtures/jxl/" ++ name ++ "." ++ reference));
+}
+
+test "JPEG XL: lossless 8-bit RGB, RGBA, gray and gray+alpha" {
+    try expectLossless("lossless_rgb_32x32", 32, 32, .rgb24, "rgb");
+    try expectLossless("lossless_rgba_32x32", 32, 32, .rgba32, "rgba");
+    try expectLossless("lossless_gray_32x32", 32, 32, .grayscale8, "gray");
+    try expectLossless("lossless_graya_32x32", 32, 32, .grayscale8Alpha, "graya");
+}
+
+test "JPEG XL: lossless 16-bit" {
+    try expectLossless("lossless_gray16_32x32", 32, 32, .grayscale16, "gray16");
+    try expectLossless("lossless_rgb16_32x32", 32, 32, .rgb48, "rgb16");
+    try expectLossless("lossless_rgba16_32x32", 32, 32, .rgba64, "rgba16");
+}
+
+test "JPEG XL: lossless palette" {
+    try expectLossless("lossless_palette_32x32", 32, 32, .rgb24, "rgb");
+}
+
+test "JPEG XL: lossless photo at different efforts" {
+    try expectLossless("lossless_photo_e1_64x48", 64, 48, .rgb24, "rgb");
+    try expectLossless("lossless_photo_e3_64x48", 64, 48, .rgb24, "rgb");
+    try expectLossless("lossless_photo_e7_64x48", 64, 48, .rgb24, "rgb");
+    try expectLossless("lossless_photo_e9_64x48", 64, 48, .rgb24, "rgb");
+}
+
+test "JPEG XL: lossless multi-group" {
+    try expectLossless("lossless_photo_300x200", 300, 200, .rgb24, "rgb");
+    try expectLossless("lossless_group_order_300x200", 300, 200, .rgb24, "rgb");
+}
+
+test "JPEG XL: lossless float" {
+    var image = try decode(@embedFile("../fixtures/jxl/lossless_float_32x32.jxl"));
+    defer image.deinit(helpers.zigimg_test_allocator);
+    try helpers.expectEq(image.width, 32);
+    try helpers.expectEq(image.height, 32);
+    try std.testing.expect(image.pixels == .float32);
+    const expected = std.mem.bytesAsSlice(f32, @as([]align(4) const u8, @alignCast(@embedFile("../fixtures/jxl/lossless_float_32x32.rgbf"))));
+    for (image.pixels.float32, 0..) |pixel, i| {
+        try helpers.expectEq(pixel.r, expected[3 * i]);
+        try helpers.expectEq(pixel.g, expected[3 * i + 1]);
+        try helpers.expectEq(pixel.b, expected[3 * i + 2]);
+        try helpers.expectEq(pixel.a, 1.0);
+    }
+}

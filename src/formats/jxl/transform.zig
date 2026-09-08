@@ -1,0 +1,623 @@
+//! Modular image transforms (ISO/IEC 18181-1, clause H.6): RCT, palette
+//! and squeeze, both the channel bookkeeping done when a transform is
+//! declared and the inverse transforms applied after decoding.
+
+const std = @import("std");
+const Image = @import("../../Image.zig");
+const bit_reader = @import("bit_reader.zig");
+const grid = @import("grid.zig");
+const modular = @import("modular.zig");
+const predictor = @import("predictor.zig");
+
+const BitReader = bit_reader.BitReader;
+const U32 = bit_reader.U32;
+const Grid = grid.View(i32);
+const Plane = grid.Plane(i32);
+const ChannelInfo = modular.ChannelInfo;
+const Channels = modular.Channels;
+const TransformedGrid = modular.TransformedGrid;
+const Predictor = predictor.Predictor;
+const WpHeader = predictor.WpHeader;
+
+pub const Error = Image.ReadError;
+
+pub const Rct = struct {
+    begin_c: u32,
+    rct_type: u32,
+
+    fn read(br: *BitReader) Error!Rct {
+        return .{
+            .begin_c = try br.readU32(.{ U32.bitsOffset(0, 3), U32.bitsOffset(8, 6), U32.bitsOffset(72, 10), U32.bitsOffset(1096, 13) }),
+            .rct_type = try br.readU32(.{ U32.constant(6), U32.bitsOffset(0, 2), U32.bitsOffset(2, 4), U32.bitsOffset(10, 6) }),
+        };
+    }
+
+    fn checkChannels(self: Rct, channels: *const Channels) Error!void {
+        const begin: usize = self.begin_c;
+        if (begin + 3 > channels.info.items.len or self.rct_type >= 42) return Error.InvalidData;
+        const first = channels.info.items[begin];
+        for (channels.info.items[begin + 1 .. begin + 3]) |info| {
+            if (info.width != first.width or info.height != first.height) return Error.InvalidData;
+        }
+    }
+
+    fn inverse(self: Rct, grids: []TransformedGrid) void {
+        const permutation = self.rct_type / 7;
+        const ty = self.rct_type % 7;
+        const begin: usize = self.begin_c;
+        const a = grids[begin].leader;
+        const b = grids[begin + 1].leader;
+        const c = grids[begin + 2].leader;
+        if (a.isEmpty()) return;
+
+        for (0..a.height) |y| {
+            const ra = a.row(y);
+            const rb = b.row(y);
+            const rc = c.row(y);
+            switch (ty) {
+                inline 0...6 => |t| inverseRctRow(t, ra, rb, rc),
+                else => unreachable,
+            }
+            inversePermute(permutation, ra, rb, rc);
+        }
+    }
+};
+
+fn inverseRctRow(comptime ty: u32, ra: []i32, rb: []i32, rc: []i32) void {
+    for (ra, rb, rc) |*pa, *pb, *pc| {
+        const a = pa.*;
+        const b = pb.*;
+        const c = pc.*;
+        var d: i32 = undefined;
+        var e: i32 = undefined;
+        var f: i32 = undefined;
+        if (ty == 6) {
+            const tmp = a -% (c >> 1);
+            e = c +% tmp;
+            f = tmp -% (b >> 1);
+            d = f +% b;
+        } else {
+            d = a;
+            f = if (ty & 1 != 0) c +% a else c;
+            e = if ((ty >> 1) == 1) b +% a else if ((ty >> 1) == 2) b +% ((a +% f) >> 1) else b;
+        }
+        pa.* = d;
+        pb.* = e;
+        pc.* = f;
+    }
+}
+
+fn inversePermute(permutation: u32, a: []i32, b: []i32, c: []i32) void {
+    switch (permutation) {
+        1 => {
+            swapRows(a, b);
+            swapRows(a, c);
+        },
+        2 => {
+            swapRows(a, b);
+            swapRows(b, c);
+        },
+        3 => swapRows(b, c),
+        4 => swapRows(a, b),
+        5 => swapRows(a, c),
+        else => {},
+    }
+}
+
+fn swapRows(a: []i32, b: []i32) void {
+    for (a, b) |*x, *y| std.mem.swap(i32, x, y);
+}
+
+pub const Palette = struct {
+    begin_c: u32,
+    num_c: u32,
+    nb_colors: u32,
+    nb_deltas: u32,
+    d_pred: Predictor,
+    wp_header: WpHeader,
+
+    fn read(br: *BitReader, wp_header: *const WpHeader) Error!Palette {
+        return .{
+            .begin_c = try br.readU32(.{ U32.bitsOffset(0, 3), U32.bitsOffset(8, 6), U32.bitsOffset(72, 10), U32.bitsOffset(1096, 13) }),
+            .num_c = try br.readU32(.{ U32.constant(1), U32.constant(3), U32.constant(4), U32.bitsOffset(1, 13) }),
+            .nb_colors = try br.readU32(.{ U32.bitsOffset(0, 8), U32.bitsOffset(256, 10), U32.bitsOffset(1280, 12), U32.bitsOffset(5376, 16) }),
+            .nb_deltas = try br.readU32(.{ U32.constant(0), U32.bitsOffset(1, 8), U32.bitsOffset(257, 10), U32.bitsOffset(1281, 16) }),
+            .d_pred = try Predictor.fromInt(try br.readBits(4)),
+            .wp_header = wp_header.*,
+        };
+    }
+
+    /// Replaces the `num_c` channels by an index channel and inserts the
+    /// palette as meta channel 0. When `grids` is given, the channel views are
+    /// rearranged the same way.
+    fn transformChannels(self: Palette, allocator: std.mem.Allocator, channels: *Channels, meta_grids: ?*std.ArrayList(Grid), grids: ?*std.ArrayList(TransformedGrid)) Error!void {
+        const begin: usize = self.begin_c;
+        const end: usize = begin + self.num_c;
+        if (self.num_c == 0 or end > channels.info.items.len) return Error.InvalidData;
+        if (begin < channels.nb_meta_channels) {
+            if (end > channels.nb_meta_channels) return Error.InvalidData;
+            channels.nb_meta_channels = channels.nb_meta_channels + 2 - self.num_c;
+        } else {
+            channels.nb_meta_channels += 1;
+        }
+
+        const first = channels.info.items[begin];
+        for (channels.info.items[begin + 1 .. end]) |info| {
+            if (info.width != first.width or info.height != first.height) return Error.InvalidData;
+        }
+
+        channels.info.replaceRangeAssumeCapacity(begin + 1, end - begin - 1, &.{});
+        try channels.info.insert(allocator, 0, ChannelInfo.meta(self.nb_colors, self.num_c));
+
+        if (grids) |g| {
+            const members = try allocator.alloc(Grid, end - begin - 1);
+            defer allocator.free(members);
+            for (members, g.items[begin + 1 .. end]) |*m, tg| m.* = tg.leader;
+            for (g.items[begin + 1 .. end]) |*tg| tg.deinit(allocator);
+            g.replaceRangeAssumeCapacity(begin + 1, end - begin - 1, &.{});
+            try g.items[begin].merge(allocator, members);
+
+            const palette_grid = meta_grids.?.pop() orelse return Error.InvalidData;
+            try g.insert(allocator, 0, .{ .leader = palette_grid });
+        }
+    }
+
+    fn inverse(self: Palette, allocator: std.mem.Allocator, grids: *std.ArrayList(TransformedGrid), bit_depth: u32) Error!void {
+        const begin: usize = self.begin_c;
+        const num_c: usize = self.num_c;
+
+        var palette_grid = grids.orderedRemove(0);
+        defer palette_grid.deinit(allocator);
+        const members = try grids.items[begin].unmerge(allocator, num_c - 1);
+        defer allocator.free(members);
+
+        const targets = try allocator.alloc(Grid, num_c);
+        defer allocator.free(targets);
+        targets[0] = grids.items[begin].leader;
+        @memcpy(targets[1..], members);
+
+        try self.inverseInner(allocator, palette_grid.leader, targets, bit_depth);
+
+        for (members, 0..) |member, i| {
+            try grids.insert(allocator, begin + 1 + i, .{ .leader = member });
+        }
+    }
+
+    fn inverseInner(self: Palette, allocator: std.mem.Allocator, palette: Grid, targets: []Grid, bit_depth: u32) Error!void {
+        const nb_deltas: i32 = @intCast(self.nb_deltas);
+        const nb_colors: i32 = @intCast(self.nb_colors);
+        const index_grid = targets[0];
+        if (index_grid.isEmpty()) return;
+        const width = index_grid.width;
+        const height = index_grid.height;
+        if (palette.height != targets.len) return Error.InvalidData;
+
+        var is_simple = true;
+        for (0..height) |y| {
+            for (index_grid.row(y)) |index| {
+                if (index < 0 or index >= nb_colors) {
+                    is_simple = false;
+                    break;
+                }
+            }
+            if (!is_simple) break;
+        }
+
+        if (is_simple) {
+            for (targets[1..], 1..) |target, c| {
+                const colors = palette.row(c);
+                for (0..height) |y| {
+                    for (index_grid.row(y), target.row(y)) |index, *sample| sample.* = colors[@intCast(index)];
+                }
+            }
+            const colors = palette.row(0);
+            for (0..height) |y| {
+                for (index_grid.row(y)) |*sample| sample.* = colors[@intCast(sample.*)];
+            }
+            return;
+        }
+
+        // Positions whose sample is a delta relative to the prediction.
+        var need_delta: std.ArrayList([2]u32) = .empty;
+        defer need_delta.deinit(allocator);
+        const max_value: i32 = (@as(i32, 1) << @intCast(@min(bit_depth, 30))) - 1;
+        for (0..height) |y| {
+            for (0..width) |x| {
+                const index = index_grid.get(x, y);
+                if (index < nb_deltas) try need_delta.append(allocator, .{ @intCast(x), @intCast(y) });
+
+                if (index >= 0 and index < nb_colors) {
+                    for (targets, 0..) |target, c| target.set(x, y, palette.get(@intCast(index), c));
+                } else if (index >= nb_colors) {
+                    const idx = index - nb_colors;
+                    if (idx < 64) {
+                        for (targets, 0..) |target, c| {
+                            const shift: u5 = @intCast(2 * @min(c, 15));
+                            const value = @divTrunc(@rem(idx >> shift, 4) * max_value, 4) + (@as(i32, 1) << @intCast(bit_depth -| 3));
+                            target.set(x, y, value);
+                        }
+                    } else {
+                        var i = idx - 64;
+                        for (targets) |target| {
+                            target.set(x, y, @divTrunc(@rem(i, 5) * max_value, 4));
+                            i = @divTrunc(i, 5);
+                        }
+                    }
+                } else {
+                    for (targets, 0..) |target, c| {
+                        if (c >= 3) {
+                            target.set(x, y, 0);
+                            continue;
+                        }
+                        const i: usize = @intCast(@rem(-(index + 1), 143));
+                        var value: i32 = delta_palette[(i + 1) >> 1][c];
+                        if (i & 1 == 0) value = -value;
+                        if (bit_depth > 8) value <<= @intCast(@min(bit_depth, 24) - 8);
+                        target.set(x, y, value);
+                    }
+                }
+            }
+        }
+
+        if (need_delta.items.len == 0) return;
+
+        const wp: ?*const WpHeader = if (self.d_pred == .self_correcting) &self.wp_header else null;
+        var state = predictor.PredictorState{};
+        defer state.deinit(allocator);
+
+        for (targets) |target| {
+            try state.reset(allocator, @intCast(width), &.{}, wp);
+            var idx: usize = 0;
+            outer: for (0..height) |y| {
+                for (0..width) |x| {
+                    const props = state.properties(true);
+                    var value = target.get(x, y);
+                    if (need_delta.items[idx][0] == x and need_delta.items[idx][1] == y) {
+                        value +%= props.predict(self.d_pred, true);
+                        target.set(x, y, value);
+                        idx += 1;
+                        if (idx >= need_delta.items.len) break :outer;
+                    }
+                    props.record(value);
+                }
+            }
+        }
+    }
+};
+
+const delta_palette = [72][3]i16{
+    .{ 0, 0, 0 },       .{ 4, 4, 4 },       .{ 11, 0, 0 },      .{ 0, 0, -13 },     .{ 0, -12, 0 },     .{ -10, -10, -10 },
+    .{ -18, -18, -18 }, .{ -27, -27, -27 }, .{ -18, -18, 0 },   .{ 0, 0, -32 },     .{ -32, 0, 0 },     .{ -37, -37, -37 },
+    .{ 0, -32, -32 },   .{ 24, 24, 45 },    .{ 50, 50, 50 },    .{ -45, -24, -24 }, .{ -24, -45, -45 }, .{ 0, -24, -24 },
+    .{ -34, -34, 0 },   .{ -24, 0, -24 },   .{ -45, -45, -24 }, .{ 64, 64, 64 },    .{ -32, 0, -32 },   .{ 0, -32, 0 },
+    .{ -32, 0, 32 },    .{ -24, -45, -24 }, .{ 45, 24, 45 },    .{ 24, -24, -45 },  .{ -45, -24, 24 },  .{ 80, 80, 80 },
+    .{ 64, 0, 0 },      .{ 0, 0, -64 },     .{ 0, -64, -64 },   .{ -24, -24, 45 },  .{ 96, 96, 96 },    .{ 64, 64, 0 },
+    .{ 45, -24, -24 },  .{ 34, -34, 0 },    .{ 112, 112, 112 }, .{ 24, -45, -45 },  .{ 45, 45, -24 },   .{ 0, -32, 32 },
+    .{ 24, -24, 45 },   .{ 0, 96, 96 },     .{ 45, -24, 24 },   .{ 24, -45, -24 },  .{ -24, -45, 24 },  .{ 0, -64, 0 },
+    .{ 96, 0, 0 },      .{ 128, 128, 128 }, .{ 64, 0, 64 },     .{ 144, 144, 144 }, .{ 96, 96, 0 },     .{ -36, -36, 36 },
+    .{ 45, -24, -45 },  .{ 45, -45, -24 },  .{ 0, 0, -96 },     .{ 0, 128, 128 },   .{ 0, 96, 0 },      .{ 45, 24, -45 },
+    .{ -128, 0, 0 },    .{ 24, -45, 24 },   .{ -45, 24, -45 },  .{ 64, 0, -64 },    .{ 64, -64, -64 },  .{ 96, 0, 96 },
+    .{ 45, -45, 24 },   .{ 24, 45, -45 },   .{ 64, 64, -64 },   .{ 128, 128, 0 },   .{ 0, 0, -128 },    .{ -24, 45, -45 },
+};
+
+pub const SqueezeParams = struct {
+    horizontal: bool,
+    in_place: bool,
+    begin_c: u32,
+    num_c: u32,
+
+    fn read(br: *BitReader) Error!SqueezeParams {
+        return .{
+            .horizontal = try br.readBool(),
+            .in_place = try br.readBool(),
+            .begin_c = try br.readU32(.{ U32.bitsOffset(0, 3), U32.bitsOffset(8, 6), U32.bitsOffset(72, 10), U32.bitsOffset(1096, 13) }),
+            .num_c = try br.readU32(.{ U32.constant(1), U32.constant(2), U32.constant(3), U32.bitsOffset(4, 4) }),
+        };
+    }
+
+    /// Merges the residual back into the squeezed channel and unsqueezes.
+    fn inverse(self: SqueezeParams, allocator: std.mem.Allocator, target: *TransformedGrid, residual: Grid) Error!void {
+        var merged = target.leader;
+        if (self.horizontal) {
+            // The residual is stored right of the squeezed samples.
+            std.debug.assert(residual.isEmpty() or (residual.ptr == merged.ptr + merged.width and residual.height == merged.height));
+            merged.width += residual.width;
+            target.leader = merged;
+            if (merged.isEmpty()) return;
+            try inverseHorizontal(allocator, merged);
+        } else {
+            std.debug.assert(residual.isEmpty() or (residual.ptr == merged.ptr + merged.height * merged.stride and residual.width == merged.width));
+            merged.height += residual.height;
+            target.leader = merged;
+            if (merged.isEmpty()) return;
+            try inverseVertical(allocator, merged);
+        }
+    }
+};
+
+fn inverseHorizontal(allocator: std.mem.Allocator, merged: Grid) Error!void {
+    const width = merged.width;
+    const scratch = try allocator.alloc(i32, width);
+    defer allocator.free(scratch);
+    const avg_width = (width + 1) / 2;
+    for (0..merged.height) |y| {
+        const out = merged.row(y);
+        @memcpy(scratch, out);
+        const avg_row = scratch[0..avg_width];
+        const residu_row = scratch[avg_width..];
+        var avg = avg_row[0];
+        var left = avg;
+        for (residu_row, 0..) |residu, x| {
+            const next_avg = if (x + 1 < avg_width) avg_row[x + 1] else avg;
+            const diff = residu +% tendency(left, avg, next_avg);
+            const first = avg +% @divTrunc(diff, 2);
+            const second = first -% diff;
+            out[2 * x] = first;
+            out[2 * x + 1] = second;
+            avg = next_avg;
+            left = second;
+        }
+        if (width % 2 == 1) out[width - 1] = avg_row[avg_width - 1];
+    }
+}
+
+fn inverseVertical(allocator: std.mem.Allocator, merged: Grid) Error!void {
+    const height = merged.height;
+    const scratch = try allocator.alloc(i32, height);
+    defer allocator.free(scratch);
+    const avg_height = (height + 1) / 2;
+    for (0..merged.width) |x| {
+        for (scratch, 0..) |*v, y| v.* = merged.get(x, y);
+        const avg_col = scratch[0..avg_height];
+        const residu_col = scratch[avg_height..];
+        var avg = avg_col[0];
+        var top = avg;
+        for (residu_col, 0..) |residu, y| {
+            const next_avg = if (y + 1 < avg_height) avg_col[y + 1] else avg;
+            const diff = residu +% tendency(top, avg, next_avg);
+            const first = avg +% @divTrunc(diff, 2);
+            const second = first -% diff;
+            merged.set(x, 2 * y, first);
+            merged.set(x, 2 * y + 1, second);
+            avg = next_avg;
+            top = second;
+        }
+        if (height % 2 == 1) merged.set(x, height - 1, avg_col[avg_height - 1]);
+    }
+}
+
+fn tendency(a: i32, b: i32, c: i32) i32 {
+    if (a >= b and b >= c) {
+        var x = @divTrunc(4 *% a -% 3 *% c -% b +% 6, 12);
+        if (x -% (x & 1) > 2 *% (a -% b)) x = 2 *% (a -% b) +% 1;
+        if (x +% (x & 1) > 2 *% (b -% c)) x = 2 *% (b -% c);
+        return x;
+    } else if (a <= b and b <= c) {
+        var x = @divTrunc(4 *% a -% 3 *% c -% b -% 6, 12);
+        if (x +% (x & 1) < 2 *% (a -% b)) x = 2 *% (a -% b) -% 1;
+        if (x -% (x & 1) < 2 *% (b -% c)) x = 2 *% (b -% c);
+        return x;
+    }
+    return 0;
+}
+
+pub const Squeeze = struct {
+    params: []SqueezeParams,
+
+    fn read(allocator: std.mem.Allocator, br: *BitReader) Error!Squeeze {
+        const num_sq = try br.readU32(.{ U32.constant(0), U32.bitsOffset(1, 4), U32.bitsOffset(9, 6), U32.bitsOffset(41, 8) });
+        const params = try allocator.alloc(SqueezeParams, num_sq);
+        errdefer allocator.free(params);
+        for (params) |*p| p.* = try SqueezeParams.read(br);
+        return .{ .params = params };
+    }
+
+    /// Fills in the default squeeze steps when none were signalled.
+    fn setDefaultParams(self: *Squeeze, allocator: std.mem.Allocator, channels: *const Channels) Error!void {
+        if (self.params.len != 0) return;
+        const first = channels.nb_meta_channels;
+        if (first >= channels.info.items.len) return Error.InvalidData;
+        const first_ch = channels.info.items[first];
+        var w = first_ch.width;
+        var h = first_ch.height;
+        const num_channels: u32 = @intCast(channels.info.items.len - first);
+
+        var list: std.ArrayList(SqueezeParams) = .empty;
+        errdefer list.deinit(allocator);
+        if (num_channels >= 3) {
+            const next_ch = channels.info.items[first + 1];
+            if (next_ch.width == w and next_ch.height == h) {
+                try list.append(allocator, .{ .horizontal = true, .in_place = false, .begin_c = first + 1, .num_c = 2 });
+                try list.append(allocator, .{ .horizontal = false, .in_place = false, .begin_c = first + 1, .num_c = 2 });
+            }
+        }
+        if (h >= w and h > 8) {
+            try list.append(allocator, .{ .horizontal = false, .in_place = true, .begin_c = first, .num_c = num_channels });
+            h = (h + 1) / 2;
+        }
+        while (w > 8 or h > 8) {
+            if (w > 8) {
+                try list.append(allocator, .{ .horizontal = true, .in_place = true, .begin_c = first, .num_c = num_channels });
+                w = (w + 1) / 2;
+            }
+            if (h > 8) {
+                try list.append(allocator, .{ .horizontal = false, .in_place = true, .begin_c = first, .num_c = num_channels });
+                h = (h + 1) / 2;
+            }
+        }
+        allocator.free(self.params);
+        self.params = try list.toOwnedSlice(allocator);
+    }
+
+    fn transformChannels(self: Squeeze, allocator: std.mem.Allocator, channels: *Channels, grids: ?*std.ArrayList(TransformedGrid)) Error!void {
+        for (self.params) |sp| {
+            const begin: usize = sp.begin_c;
+            const end: usize = begin + sp.num_c;
+            if (end > channels.info.items.len) return Error.InvalidData;
+            if (begin < channels.nb_meta_channels) {
+                if (!sp.in_place or end > channels.nb_meta_channels) return Error.InvalidData;
+                channels.nb_meta_channels += sp.num_c;
+            }
+
+            var residu_channels: std.ArrayList(ChannelInfo) = .empty;
+            defer residu_channels.deinit(allocator);
+            var residu_grids: std.ArrayList(TransformedGrid) = .empty;
+            defer residu_grids.deinit(allocator);
+
+            for (channels.info.items[begin..end], 0..) |*ch, idx| {
+                var residu = ch.*;
+                if (ch.width == 0 or ch.height == 0) return Error.InvalidData;
+                if (ch.hshift > 30 or ch.vshift > 30) return Error.InvalidData;
+                if (sp.horizontal) {
+                    const len = ch.width;
+                    ch.width = (len + 1) / 2;
+                    residu.width = len / 2;
+                    if (ch.hshift >= 0) {
+                        ch.hshift += 1;
+                        residu.hshift += 1;
+                    }
+                } else {
+                    const len = ch.height;
+                    ch.height = (len + 1) / 2;
+                    residu.height = len / 2;
+                    if (ch.vshift >= 0) {
+                        ch.vshift += 1;
+                        residu.vshift += 1;
+                    }
+                }
+                try residu_channels.append(allocator, residu);
+
+                if (grids) |g| {
+                    const tg = &g.items[begin + idx];
+                    const parts = if (sp.horizontal)
+                        tg.leader.splitHorizontal((tg.leader.width + 1) / 2)
+                    else
+                        tg.leader.splitVertical((tg.leader.height + 1) / 2);
+                    tg.leader = parts[0];
+                    try residu_grids.append(allocator, .{ .leader = parts[1] });
+                }
+            }
+
+            if (sp.in_place) {
+                try channels.info.insertSlice(allocator, end, residu_channels.items);
+                if (grids) |g| try g.insertSlice(allocator, end, residu_grids.items);
+            } else {
+                try channels.info.appendSlice(allocator, residu_channels.items);
+                if (grids) |g| try g.appendSlice(allocator, residu_grids.items);
+            }
+        }
+    }
+
+    fn inverse(self: Squeeze, allocator: std.mem.Allocator, grids: *std.ArrayList(TransformedGrid)) Error!void {
+        var i = self.params.len;
+        while (i > 0) {
+            i -= 1;
+            const sp = self.params[i];
+            const begin: usize = sp.begin_c;
+            const count: usize = sp.num_c;
+            const end = begin + count;
+            const residual_start = if (sp.in_place) end else grids.items.len - count;
+            const residuals = try allocator.alloc(Grid, count);
+            defer allocator.free(residuals);
+            for (residuals, grids.items[residual_start .. residual_start + count]) |*r, tg| r.* = tg.leader;
+            grids.replaceRangeAssumeCapacity(residual_start, count, &.{});
+
+            for (grids.items[begin..end], residuals) |*target, residual| {
+                try sp.inverse(allocator, target, residual);
+            }
+        }
+    }
+};
+
+pub const TransformInfo = union(enum) {
+    rct: Rct,
+    palette: Palette,
+    squeeze: Squeeze,
+
+    pub fn read(allocator: std.mem.Allocator, br: *BitReader, wp_header: *const WpHeader) Error!TransformInfo {
+        return switch (try br.readBits(2)) {
+            0 => .{ .rct = try Rct.read(br) },
+            1 => .{ .palette = try Palette.read(br, wp_header) },
+            2 => .{ .squeeze = try Squeeze.read(allocator, br) },
+            else => Error.InvalidData,
+        };
+    }
+
+    pub fn deinit(self: *TransformInfo, allocator: std.mem.Allocator) void {
+        switch (self.*) {
+            .squeeze => |sq| allocator.free(sq.params),
+            else => {},
+        }
+        self.* = undefined;
+    }
+
+    /// Validates the transform against the channel list and updates the list
+    /// the way the transform changes it. Called when a header is read.
+    pub fn prepare(self: *TransformInfo, allocator: std.mem.Allocator, channels: *Channels) Error!void {
+        switch (self.*) {
+            .rct => |rct| try rct.checkChannels(channels),
+            .palette => |pal| try pal.transformChannels(allocator, channels, null, null),
+            .squeeze => |*sq| {
+                try sq.setDefaultParams(allocator, channels);
+                try sq.transformChannels(allocator, channels, null);
+            },
+        }
+    }
+
+    /// Allocates the meta channels (palettes) a transform introduces.
+    pub fn prepareMetaChannels(self: TransformInfo, allocator: std.mem.Allocator, meta_channels: *std.ArrayList(Plane)) Error!void {
+        if (self == .palette) {
+            const plane = try Plane.init(allocator, self.palette.nb_colors, self.palette.num_c);
+            errdefer {
+                var p = plane;
+                p.deinit(allocator);
+            }
+            try meta_channels.insert(allocator, 0, plane);
+        }
+    }
+
+    /// Applies the transform to the channel list and the channel views.
+    pub fn transformChannels(self: TransformInfo, allocator: std.mem.Allocator, channels: *Channels, meta_grids: *std.ArrayList(Grid), grids: *std.ArrayList(TransformedGrid)) Error!void {
+        switch (self) {
+            .rct => |rct| try rct.checkChannels(channels),
+            .palette => |pal| try pal.transformChannels(allocator, channels, meta_grids, grids),
+            .squeeze => |sq| try sq.transformChannels(allocator, channels, grids),
+        }
+    }
+
+    pub fn inverse(self: TransformInfo, allocator: std.mem.Allocator, grids: *std.ArrayList(TransformedGrid), bit_depth: u32) Error!void {
+        switch (self) {
+            .rct => |rct| rct.inverse(grids.items),
+            .palette => |pal| try pal.inverse(allocator, grids, bit_depth),
+            .squeeze => |sq| try sq.inverse(allocator, grids),
+        }
+    }
+};
+
+test "inverse squeeze reconstructs a horizontal split" {
+    // Original row: 10 12 20 30 -> averages (11, 25) and residuals.
+    var plane = try Plane.init(std.testing.allocator, 4, 1);
+    defer plane.deinit(std.testing.allocator);
+    // Squeezed: avg = (a + b) / 2 rounded down after tendency; use values
+    // produced by the forward transform of libjxl: avg 11, 25; residuals
+    // computed as diff - tendency.
+    const a = [_]i32{ 10, 12, 20, 30 };
+    var avg: [2]i32 = undefined;
+    var res: [2]i32 = undefined;
+    for (0..2) |i| {
+        const x0 = a[2 * i];
+        const x1 = a[2 * i + 1];
+        const diff = x0 -% x1;
+        avg[i] = x1 +% @divTrunc(diff, 2);
+        res[i] = diff;
+    }
+    // Forward tendency subtraction.
+    res[0] -= tendency(avg[0], avg[0], avg[1]);
+    res[1] -= tendency(a[1], avg[1], avg[1]);
+    plane.data[0] = avg[0];
+    plane.data[1] = avg[1];
+    plane.data[2] = res[0];
+    plane.data[3] = res[1];
+    try inverseHorizontal(std.testing.allocator, plane.view());
+    try std.testing.expectEqualSlices(i32, &a, plane.data);
+}

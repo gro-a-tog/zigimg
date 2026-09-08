@@ -15,7 +15,15 @@ const FormatInterface = @import("../FormatInterface.zig");
 const Image = @import("../Image.zig");
 const io = @import("../io.zig");
 pub const bit_reader = @import("jxl/bit_reader.zig");
+pub const entropy = @import("jxl/entropy.zig");
+pub const frame = @import("jxl/frame.zig");
+pub const grid = @import("jxl/grid.zig");
+pub const modular = @import("jxl/modular.zig");
+pub const predictor = @import("jxl/predictor.zig");
+pub const render = @import("jxl/render.zig");
+pub const transform = @import("jxl/transform.zig");
 pub const headers = @import("jxl/headers.zig");
+pub const icc = @import("jxl/icc.zig");
 pub const tables = @import("jxl/tables.zig");
 
 pub const Error = Image.ReadError;
@@ -209,8 +217,10 @@ pub const Decoder = struct {
     options: Options,
     container: Container,
     header: headers.ImageHeader,
-    /// Bit offset of the first frame in the codestream.
-    frames_bit_offset: usize,
+    /// The embedded ICC profile, when the colour encoding is given by one.
+    icc_profile: ?[]u8,
+    /// Byte offset of the first frame in the codestream.
+    frames_offset: usize,
 
     pub fn init(allocator: std.mem.Allocator, data: []const u8, options: Options) Error!Decoder {
         var container = try Container.parse(allocator, data);
@@ -221,19 +231,39 @@ pub const Decoder = struct {
         errdefer header.deinit(allocator);
         if (@as(u64, header.size.width) * header.size.height >= MAX_IMAGE_AREA) return Error.InvalidData;
 
+        var icc_profile: ?[]u8 = null;
+        errdefer if (icc_profile) |p| allocator.free(p);
+        if (header.metadata.color_encoding.want_icc) {
+            icc_profile = try icc.readProfile(allocator, &br);
+        }
+        try br.zeroPadToByte();
+
+        // The preview frame is not decoded.
+        if (header.metadata.preview != null) {
+            var preview = try frame.Frame.read(allocator, &br, &header);
+            preview.deinit(allocator);
+        }
+
         return .{
             .allocator = allocator,
             .options = options,
             .container = container,
             .header = header,
-            .frames_bit_offset = br.bitPosition(),
+            .icc_profile = icc_profile,
+            .frames_offset = br.bytePosition(),
         };
     }
 
     pub fn deinit(self: *Decoder) void {
+        if (self.icc_profile) |p| self.allocator.free(p);
         self.header.deinit(self.allocator);
         self.container.deinit(self.allocator);
         self.* = undefined;
+    }
+
+    /// The ICC profile embedded in the codestream, if any.
+    pub fn iccProfile(self: *const Decoder) ?[]const u8 {
+        return self.icc_profile;
     }
 
     pub fn metadata(self: *const Decoder) *const headers.ImageMetadata {
@@ -264,10 +294,44 @@ pub const Decoder = struct {
         return self.container.xml;
     }
 
-    /// Decodes every frame of the image.
+    /// Decodes the image into float channels, one `FrameImage` per displayed
+    /// frame, without applying the orientation. Colour channels come first,
+    /// then every extra channel of the image header.
+    pub fn decodeFrames(self: *Decoder) Error![]render.FrameImage {
+        const allocator = self.allocator;
+        const meta = &self.header.metadata;
+        var br = bit_reader.BitReader.init(self.container.codestream);
+        try br.skipBits(self.frames_offset * 8);
+
+        var current = try frame.Frame.read(allocator, &br, &self.header);
+        defer current.deinit(allocator);
+        const header = &current.header;
+
+        // Only single, full-size Modular frames in the image's own colour space so far.
+        if (header.encoding != .modular or meta.xyb_encoded or header.do_ycbcr) return Image.Error.Unsupported;
+        if (!header.is_last or header.frame_type != .regular or header.have_crop or header.upsampling != 1) return Image.Error.Unsupported;
+        for (header.ec_upsampling) |u| if (u != 1) return Image.Error.Unsupported;
+        for (meta.extra_channels) |info| if (info.dim_shift != 0) return Image.Error.Unsupported;
+        if (header.width != self.header.size.width or header.height != self.header.size.height) return Image.Error.Unsupported;
+
+        var decoded = try frame.decodeModular(&current, allocator, &self.header);
+        defer decoded.deinit(allocator);
+        const frames = try allocator.alloc(render.FrameImage, 1);
+        errdefer allocator.free(frames);
+        frames[0] = try render.modularToFloat(allocator, &self.header, header, decoded.image.image_channels);
+        return frames;
+    }
+
+    pub fn freeFrames(self: *Decoder, frames: []render.FrameImage) void {
+        for (frames) |*f| f.deinit(self.allocator);
+        self.allocator.free(frames);
+    }
+
+    /// Decodes every frame of the image into zigimg pixels.
     pub fn decode(self: *Decoder) Error!Image {
-        _ = self;
-        return Image.Error.Unsupported;
+        const frames = try self.decodeFrames();
+        defer self.freeFrames(frames);
+        return render.frameToImage(self.allocator, &self.header, &frames[0], self.options.apply_orientation);
     }
 };
 
@@ -341,6 +405,14 @@ test "container rejects out-of-order partial codestreams" {
 test {
     std.testing.refAllDecls(@This());
     _ = bit_reader;
+    _ = entropy;
+    _ = frame;
+    _ = grid;
+    _ = modular;
+    _ = predictor;
+    _ = render;
+    _ = transform;
     _ = headers;
+    _ = icc;
     _ = tables;
 }
