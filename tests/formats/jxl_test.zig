@@ -300,3 +300,52 @@ test "JPEG XL: threaded decoding matches serial decoding" {
     try expectThreadedMatches("lossy_resampling2_256x256");
     try expectThreadedMatches("animation_64x48");
 }
+
+//------------------------------------------------------------------------------
+// Robustness
+
+/// Decoding damaged data may fail with any error, but must neither crash
+/// nor leak. A small pixel limit keeps damaged headers from claiming memory.
+fn expectRobust(data: []const u8) !void {
+    var decoder = jxl.Decoder.init(helpers.zigimg_test_allocator, data, .{ .max_pixels = 1 << 22 }) catch return;
+    defer decoder.deinit();
+    var image = decoder.decode() catch return;
+    image.deinit(helpers.zigimg_test_allocator);
+}
+
+test "JPEG XL: truncated and corrupted files are rejected without crashing" {
+    const fixtures = [_][]const u8{
+        lossless_rgb_32x32,
+        lossless_rgba16_32x32,
+        lossless_float_32x32,
+        lossy_rgb_32x32,
+        jpeg_16x8,
+        animation_2x2,
+        @embedFile("../fixtures/jxl/lossless_palette_32x32.jxl"),
+        @embedFile("../fixtures/jxl/lossless_tiles_96x64.jxl"),
+        @embedFile("../fixtures/jxl/lossy_tiles_96x64.jxl"),
+        @embedFile("../fixtures/jxl/lossy_resampling4_64x48.jxl"),
+        @embedFile("../fixtures/jxl/lossy_dots_64x48.jxl"),
+        @embedFile("../fixtures/jxl/lossy_epf3_64x48.jxl"),
+        @embedFile("../fixtures/jxl/lossless_group_order_300x200.jxl"),
+        @embedFile("../fixtures/jxl/lossy_progressive_300x200.jxl"),
+    };
+    var prng = std.Random.DefaultPrng.init(0x6a786c);
+    const random = prng.random();
+    for (fixtures) |data| {
+        // Truncations at forty points, including the empty and one-byte files.
+        for (0..41) |i| try expectRobust(data[0 .. data.len * i / 40]);
+        // Byte corruptions anywhere, single and in bursts.
+        const copy = try helpers.zigimg_test_allocator.dupe(u8, data);
+        defer helpers.zigimg_test_allocator.free(copy);
+        for (0..96) |round| {
+            @memcpy(copy, data);
+            const flips: usize = if (round % 3 == 0) 1 else if (round % 3 == 1) 4 else 16;
+            for (0..flips) |_| {
+                const pos = random.uintLessThan(usize, data.len);
+                copy[pos] ^= @as(u8, 1) << random.int(u3);
+            }
+            try expectRobust(copy);
+        }
+    }
+}

@@ -42,7 +42,6 @@ pub const CONTAINER_SIGNATURE = [_]u8{ 0x00, 0x00, 0x00, 0x0c, 'J', 'X', 'L', ' 
 
 const BOX_HEADER_SIZE = 8;
 const EXTENDED_BOX_HEADER_SIZE = 16;
-const MAX_IMAGE_AREA = 1 << 32;
 
 pub const BoxType = enum {
     /// Signature box, "JXL ".
@@ -211,6 +210,9 @@ pub const Options = struct {
     max_threads: ?usize = null,
     /// Mix spot colour extra channels into the colour channels, like djxl.
     render_spot_colours: bool = true,
+    /// Images or frames with more pixels than this are rejected as invalid,
+    /// which bounds the memory a damaged or hostile file can claim.
+    max_pixels: u64 = 1 << 32,
 };
 
 /// Options used when decoding through the `Image` API.
@@ -239,7 +241,7 @@ pub const Decoder = struct {
         var br = bit_reader.BitReader.init(container.codestream);
         var header = try headers.ImageHeader.read(allocator, &br);
         errdefer header.deinit(allocator);
-        if (@as(u64, header.size.width) * header.size.height >= MAX_IMAGE_AREA) return Error.InvalidData;
+        if (@as(u64, header.size.width) * header.size.height > options.max_pixels) return Error.InvalidData;
 
         var icc_profile: ?[]u8 = null;
         errdefer if (icc_profile) |p| allocator.free(p);
@@ -250,7 +252,7 @@ pub const Decoder = struct {
 
         // The preview frame is not decoded.
         if (header.metadata.preview != null) {
-            var preview = try frame.Frame.read(allocator, &br, &header);
+            var preview = try frame.Frame.read(allocator, &br, &header, options.max_pixels);
             preview.deinit(allocator);
         }
 
@@ -377,7 +379,7 @@ pub const Decoder = struct {
         var invisible_frames: usize = 0;
 
         while (true) {
-            var current = try frame.Frame.read(allocator, &br, &self.header);
+            var current = try frame.Frame.read(allocator, &br, &self.header, self.options.max_pixels);
             defer current.deinit(allocator);
             const header = &current.header;
             if (header.isKeyframe()) {

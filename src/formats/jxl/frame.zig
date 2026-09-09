@@ -237,7 +237,7 @@ pub const FrameHeader = struct {
     restoration_filter: RestorationFilter = .{},
     bit_depth: headers.BitDepth,
 
-    pub fn read(allocator: std.mem.Allocator, br: *BitReader, image: *const headers.ImageHeader) Error!FrameHeader {
+    pub fn read(allocator: std.mem.Allocator, br: *BitReader, image: *const headers.ImageHeader, max_pixels: u64) Error!FrameHeader {
         const metadata = &image.metadata;
         const num_extra = metadata.extra_channels.len;
         var header = FrameHeader{ .width = image.size.width, .height = image.size.height, .bit_depth = metadata.bit_depth };
@@ -286,6 +286,7 @@ pub const FrameHeader = struct {
         }
         if (header.width == 0 or header.height == 0) return Error.InvalidData;
         if (header.width > MAX_FRAME_DIMENSION or header.height > MAX_FRAME_DIMENSION) return Error.InvalidData;
+        if (@as(u64, header.width) * header.height > max_pixels) return Error.InvalidData;
 
         const crop = CropInfo{ .have_crop = header.have_crop, .x0 = header.x0, .y0 = header.y0, .width = header.width, .height = header.height };
         const normal = header.frame_type.isNormal();
@@ -402,6 +403,7 @@ pub const FrameHeader = struct {
     }
 
     pub fn numGroups(self: *const FrameHeader) u32 {
+        // Bounded by the pixel limit: at most max_pixels / 128^2 groups.
         return self.groupsPerRow() * divCeil(self.colorSampleHeight(), self.groupDim());
     }
 
@@ -574,10 +576,10 @@ pub const Frame = struct {
 
     /// Reads the header and TOC at the current (bit) position of `br`, which
     /// must read the codestream, and slices the section bytes.
-    pub fn read(allocator: std.mem.Allocator, br: *BitReader, image: *const headers.ImageHeader) Error!Frame {
+    pub fn read(allocator: std.mem.Allocator, br: *BitReader, image: *const headers.ImageHeader, max_pixels: u64) Error!Frame {
         try br.zeroPadToByte();
         const start = br.bytePosition();
-        var header = try FrameHeader.read(allocator, br, image);
+        var header = try FrameHeader.read(allocator, br, image, max_pixels);
         errdefer header.deinit(allocator);
         var toc = try Toc.read(allocator, br, &header);
         errdefer toc.deinit(allocator);

@@ -67,6 +67,7 @@ zig build test
 | ICO           | ❌            | ❌            |
 | IFF           | ✔️            | ❌            |
 | JPEG          | ✔️ (Partial)  | ✔️            |
+| JPEG XL       | ✔️            | ❌            |
 | PAM           | ✔️            | ✔️            |
 | PBM           | ✔️            | ✔️            |
 | PCX           | ✔️            | ✔️            |
@@ -110,6 +111,18 @@ zig build test
 ### JPEG - Joint Photographic Experts Group
 
  * 8-bit baseline and progressive
+
+### JPEG XL - JPEG XL image format
+
+* Supports bare codestreams and container files (`jxlc`/`jxlp` boxes); Exif and XMP boxes are available through `formats.jxl.Decoder`
+* Supports Modular (lossless and lossy) and VarDCT frames with every block type, the Gaborish and edge-preserving filters, upsampling with default or custom weights, patches, splines, noise, progressive (LF) frames and multiple passes
+* Supports multi-frame images: blending with reference frames, cropped frames and animations (`Image.Animation`, first frame shared with `pixels`)
+* XYB images are converted to the signalled colour encoding (sRGB, BT.709, gamma, PQ, HLG, DCI, custom primaries and white points) or to linear sRGB when the encoding is only given by an ICC profile that cannot be expressed as one, like djxl; `Options.xyb_output` overrides the target
+* Integer samples are decoded to 8-bit (RGB24/RGBA32/grayscale) or 16-bit (RGB48/RGBA64/grayscale16) pixels, float samples to `float32`; the EXIF orientation is applied
+* Spot colour extra channels are mixed into the colour channels; other extra channels, the ICC profile and the colour encoding are exposed by `formats.jxl.Decoder`, which also returns every frame as float planes (`decodeFrames`)
+* Decoding runs concurrently over the groups, filter rows and colour conversion when `formats.jxl.Options.io` is set (`std.Io.Threaded`), through `formats.jxl.default_options` for the `Image` API
+* Passes all 40 cases of the JPEG XL conformance suite (libjxl/conformance) within their tolerances; `zig build bench -Doptimize=ReleaseFast [-Dthreads=N] [-Dfiles=a.jxl,b.jxl]` reports decoding throughput
+* JPEG reconstruction (`jbrd` boxes), progressive display of partial data and encoding are not supported
 
 ### PAM - Portable Arbitrary Map
 

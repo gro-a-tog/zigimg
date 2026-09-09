@@ -961,7 +961,7 @@ pub const SymbolReader = struct {
                         distance -= special_distances.len;
                     }
                 }
-                distance = @min(@min(distance, LZ77_WINDOW_MASK) + 1, state.num_decoded);
+                distance = @min(@as(u32, @min(distance, LZ77_WINDOW_MASK)) + 1, state.num_decoded);
                 state.copy_pos = state.num_decoded - distance;
 
                 value = state.window.items[state.copy_pos & LZ77_WINDOW_MASK];
