@@ -157,8 +157,8 @@ fn Dct1d(comptime n: usize, comptime lanes: usize) type {
                 Dct1d(half, lanes).run(&input1, .forward);
                 input1[0] *= splat(SQRT2);
                 for (0..half - 1) |idx| input1[idx] += input1[idx + 1];
-                for (input0, 0..) |v, idx| io[idx * 2] = v;
-                for (input1, 0..) |v, idx| io[idx * 2 + 1] = v;
+                for (&input0, 0..) |v, idx| io[idx * 2] = v;
+                for (&input1, 0..) |v, idx| io[idx * 2 + 1] = v;
             } else {
                 for (0..half) |idx| {
                     input0[idx] = io[idx * 2];
@@ -209,7 +209,8 @@ fn columnPass(comptime n: usize, comptime lanes: usize, ptr: [*]f32, row_stride:
         var data: [n]@Vector(lanes, f32) = undefined;
         for (&data, 0..) |*d, i| d.* = ptr[i * row_stride + x ..][0..lanes].*;
         Dct1d(n, lanes).run(&data, direction);
-        for (data, 0..) |d, i| ptr[i * row_stride + x ..][0..lanes].* = d;
+        // By reference: iterating the array by value copies it.
+        for (&data, 0..) |d, i| ptr[i * row_stride + x ..][0..lanes].* = d;
     }
 }
 
