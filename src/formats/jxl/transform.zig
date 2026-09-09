@@ -8,6 +8,7 @@ const bit_reader = @import("bit_reader.zig");
 const grid = @import("grid.zig");
 const modular = @import("modular.zig");
 const predictor = @import("predictor.zig");
+const parallel = @import("parallel.zig");
 
 const BitReader = bit_reader.BitReader;
 const U32 = bit_reader.U32;
@@ -316,7 +317,7 @@ pub const SqueezeParams = struct {
     }
 
     /// Merges the residual back into the squeezed channel and unsqueezes.
-    fn inverse(self: SqueezeParams, allocator: std.mem.Allocator, target: *TransformedGrid, residual: Grid) Error!void {
+    fn inverse(self: SqueezeParams, allocator: std.mem.Allocator, par: parallel.Parallel, target: *TransformedGrid, residual: Grid) Error!void {
         var merged = target.leader;
         if (self.horizontal) {
             // The residual is stored right of the squeezed samples.
@@ -324,66 +325,96 @@ pub const SqueezeParams = struct {
             merged.width += residual.width;
             target.leader = merged;
             if (merged.isEmpty()) return;
-            try inverseHorizontal(allocator, merged);
+            try inverseHorizontal(allocator, par, merged);
         } else {
             std.debug.assert(residual.isEmpty() or (residual.ptr == merged.ptr + merged.height * merged.stride and residual.width == merged.width));
             merged.height += residual.height;
             target.leader = merged;
             if (merged.isEmpty()) return;
-            try inverseVertical(allocator, merged);
+            try inverseVertical(allocator, par, merged);
         }
     }
 };
 
-fn inverseHorizontal(allocator: std.mem.Allocator, merged: Grid) Error!void {
-    const width = merged.width;
-    const scratch = try allocator.alloc(i32, width);
-    defer allocator.free(scratch);
-    const avg_width = (width + 1) / 2;
-    for (0..merged.height) |y| {
-        const out = merged.row(y);
-        @memcpy(scratch, out);
-        const avg_row = scratch[0..avg_width];
-        const residu_row = scratch[avg_width..];
-        var avg = avg_row[0];
-        var left = avg;
-        for (residu_row, 0..) |residu, x| {
-            const next_avg = if (x + 1 < avg_width) avg_row[x + 1] else avg;
-            const diff = residu +% tendency(left, avg, next_avg);
-            const first = avg +% @divTrunc(diff, 2);
-            const second = first -% diff;
-            out[2 * x] = first;
-            out[2 * x + 1] = second;
-            avg = next_avg;
-            left = second;
+/// Rows of an inverse squeeze handed to one task.
+const rows_per_task = 32;
+/// Columns of a vertical inverse squeeze handed to one task; the strip is
+/// copied so that the reconstruction can overwrite the averages in place.
+const columns_per_task = 64;
+
+const HorizontalTask = struct {
+    merged: Grid,
+    allocator: std.mem.Allocator,
+
+    fn run(t: HorizontalTask, start: usize, end: usize) Error!void {
+        const width = t.merged.width;
+        const scratch = try t.allocator.alloc(i32, width);
+        defer t.allocator.free(scratch);
+        const avg_width = (width + 1) / 2;
+        for (start..end) |y| {
+            const out = t.merged.row(y);
+            @memcpy(scratch, out);
+            const avg_row = scratch[0..avg_width];
+            const residu_row = scratch[avg_width..];
+            var avg = avg_row[0];
+            var left = avg;
+            for (residu_row, 0..) |residu, x| {
+                const next_avg = if (x + 1 < avg_width) avg_row[x + 1] else avg;
+                const diff = residu +% tendency(left, avg, next_avg);
+                const first = avg +% @divTrunc(diff, 2);
+                const second = first -% diff;
+                out[2 * x] = first;
+                out[2 * x + 1] = second;
+                avg = next_avg;
+                left = second;
+            }
+            if (width % 2 == 1) out[width - 1] = avg_row[avg_width - 1];
         }
-        if (width % 2 == 1) out[width - 1] = avg_row[avg_width - 1];
     }
+};
+
+/// Undoes a horizontal squeeze in place: the left half of every row holds
+/// the averages, the right half the residuals.
+fn inverseHorizontal(allocator: std.mem.Allocator, par: parallel.Parallel, merged: Grid) Error!void {
+    try par.forStrips(merged.height, rows_per_task, HorizontalTask{ .merged = merged, .allocator = allocator }, HorizontalTask.run);
 }
 
-fn inverseVertical(allocator: std.mem.Allocator, merged: Grid) Error!void {
-    const height = merged.height;
-    const scratch = try allocator.alloc(i32, height);
-    defer allocator.free(scratch);
-    const avg_height = (height + 1) / 2;
-    for (0..merged.width) |x| {
-        for (scratch, 0..) |*v, y| v.* = merged.get(x, y);
-        const avg_col = scratch[0..avg_height];
-        const residu_col = scratch[avg_height..];
-        var avg = avg_col[0];
-        var top = avg;
-        for (residu_col, 0..) |residu, y| {
-            const next_avg = if (y + 1 < avg_height) avg_col[y + 1] else avg;
-            const diff = residu +% tendency(top, avg, next_avg);
-            const first = avg +% @divTrunc(diff, 2);
-            const second = first -% diff;
-            merged.set(x, 2 * y, first);
-            merged.set(x, 2 * y + 1, second);
-            avg = next_avg;
-            top = second;
+const VerticalTask = struct {
+    merged: Grid,
+    allocator: std.mem.Allocator,
+
+    fn run(t: VerticalTask, x0: usize, x1: usize) Error!void {
+        const height = t.merged.height;
+        const cols = x1 - x0;
+        // Copy of the strip, row-major, since the outputs overwrite the averages.
+        const scratch = try t.allocator.alloc(i32, height * cols);
+        defer t.allocator.free(scratch);
+        for (0..height) |y| @memcpy(scratch[y * cols ..][0..cols], t.merged.row(y)[x0..x1]);
+        const avg_height = (height + 1) / 2;
+        const state = try t.allocator.alloc([2]i32, cols);
+        defer t.allocator.free(state);
+        for (state, scratch[0..cols]) |*st, avg| st.* = .{ avg, avg };
+        for (0..height - avg_height) |y| {
+            const avg_row = scratch[y * cols ..][0..cols];
+            const next_row = if (y + 1 < avg_height) scratch[(y + 1) * cols ..][0..cols] else avg_row;
+            const residu_row = scratch[(avg_height + y) * cols ..][0..cols];
+            const out_first = t.merged.row(2 * y)[x0..x1];
+            const out_second = t.merged.row(2 * y + 1)[x0..x1];
+            for (state, avg_row, next_row, residu_row, out_first, out_second) |*st, avg, next_avg, residu, *first, *second| {
+                const diff = residu +% tendency(st[1], avg, next_avg);
+                first.* = avg +% @divTrunc(diff, 2);
+                second.* = first.* -% diff;
+                st.* = .{ next_avg, second.* };
+            }
         }
-        if (height % 2 == 1) merged.set(x, height - 1, avg_col[avg_height - 1]);
+        if (height % 2 == 1) @memcpy(t.merged.row(height - 1)[x0..x1], scratch[(avg_height - 1) * cols ..][0..cols]);
     }
+};
+
+/// Undoes a vertical squeeze in place: the top half of the rows holds the
+/// averages, the bottom half the residuals.
+fn inverseVertical(allocator: std.mem.Allocator, par: parallel.Parallel, merged: Grid) Error!void {
+    try par.forStrips(merged.width, columns_per_task, VerticalTask{ .merged = merged, .allocator = allocator }, VerticalTask.run);
 }
 
 fn tendency(a: i32, b: i32, c: i32) i32 {
@@ -508,7 +539,7 @@ pub const Squeeze = struct {
         }
     }
 
-    fn inverse(self: Squeeze, allocator: std.mem.Allocator, grids: *std.ArrayList(TransformedGrid)) Error!void {
+    fn inverse(self: Squeeze, allocator: std.mem.Allocator, par: parallel.Parallel, grids: *std.ArrayList(TransformedGrid)) Error!void {
         var i = self.params.len;
         while (i > 0) {
             i -= 1;
@@ -523,7 +554,7 @@ pub const Squeeze = struct {
             grids.replaceRangeAssumeCapacity(residual_start, count, &.{});
 
             for (grids.items[begin..end], residuals) |*target, residual| {
-                try sp.inverse(allocator, target, residual);
+                try sp.inverse(allocator, par, target, residual);
             }
         }
     }
@@ -585,11 +616,11 @@ pub const TransformInfo = union(enum) {
         }
     }
 
-    pub fn inverse(self: TransformInfo, allocator: std.mem.Allocator, grids: *std.ArrayList(TransformedGrid), bit_depth: u32) Error!void {
+    pub fn inverse(self: TransformInfo, allocator: std.mem.Allocator, par: parallel.Parallel, grids: *std.ArrayList(TransformedGrid), bit_depth: u32) Error!void {
         switch (self) {
             .rct => |rct| rct.inverse(grids.items),
             .palette => |pal| try pal.inverse(allocator, grids, bit_depth),
-            .squeeze => |sq| try sq.inverse(allocator, grids),
+            .squeeze => |sq| try sq.inverse(allocator, par, grids),
         }
     }
 };
@@ -618,6 +649,6 @@ test "inverse squeeze reconstructs a horizontal split" {
     plane.data[1] = avg[1];
     plane.data[2] = res[0];
     plane.data[3] = res[1];
-    try inverseHorizontal(std.testing.allocator, plane.view());
+    try inverseHorizontal(std.testing.allocator, .serial, plane.view());
     try std.testing.expectEqualSlices(i32, &a, plane.data);
 }

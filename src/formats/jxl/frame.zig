@@ -804,7 +804,7 @@ pub fn decodeModular(self: *const Frame, allocator: std.mem.Allocator, image: *c
     try par.forEach(groups.lf_groups.len, task, ModularGroupTask.lfGroup);
     try par.forEach(groups.pass_groups.len * num_groups, task, ModularGroupTask.passGroup);
 
-    try result.image.finish(allocator);
+    try result.image.finish(allocator, par);
     return result;
 }
 
@@ -1238,7 +1238,7 @@ pub fn decodeVarDct(self: *const Frame, allocator: std.mem.Allocator, image: *co
     };
     try par.forEach(num_groups, group_task, GroupTask.run);
 
-    if (has_extra) try extra.image.finish(allocator);
+    if (has_extra) try extra.image.finish(allocator, par);
 
     // The coefficient buffers now hold the samples.
     var planes: [3]FloatPlane = undefined;

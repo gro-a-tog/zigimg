@@ -14,6 +14,7 @@ const bit_reader = @import("bit_reader.zig");
 const entropy = @import("entropy.zig");
 const grid = @import("grid.zig");
 const predictor = @import("predictor.zig");
+const parallel = @import("parallel.zig");
 const transform = @import("transform.zig");
 
 const BitReader = bit_reader.BitReader;
@@ -594,10 +595,11 @@ pub const ModularImage = struct {
     }
 
     /// Inverts the transforms once every group has been decoded.
-    pub fn finish(self: *ModularImage, allocator: std.mem.Allocator) Error!void {
+    /// Undoes the transforms once every group has been decoded.
+    pub fn finish(self: *ModularImage, allocator: std.mem.Allocator, par: parallel.Parallel) Error!void {
         var sub = try self.prepareSubimage(allocator);
         defer sub.deinit(allocator);
-        try sub.finish(allocator);
+        try sub.finish(allocator, par);
     }
 };
 
@@ -648,11 +650,11 @@ pub const Subimage = struct {
     }
 
     /// Inverts the transforms of the header.
-    pub fn finish(self: *Subimage, allocator: std.mem.Allocator) Error!void {
+    pub fn finish(self: *Subimage, allocator: std.mem.Allocator, par: parallel.Parallel) Error!void {
         var i = self.header.transforms.len;
         while (i > 0) {
             i -= 1;
-            try self.header.transforms[i].inverse(allocator, &self.grids, self.bit_depth);
+            try self.header.transforms[i].inverse(allocator, par, &self.grids, self.bit_depth);
         }
     }
 
@@ -707,7 +709,7 @@ pub const Subimage = struct {
             for (sub.channel_info.items, 0..) |ch, i| std.debug.print("  ch{d}: {d}x{d} shift {d},{d}\n", .{ i, ch.width, ch.height, ch.hshift, ch.vshift });
         }
         try sub.decode(allocator, br, stream_index);
-        try sub.finish(allocator);
+        try sub.finish(allocator, .serial);
     }
 
     /// Decodes the samples of every channel.

@@ -441,7 +441,7 @@ pub const Decoder = struct {
             defer decoded.deinit(allocator);
             const channels = decoded.image.image_channels;
             const num_color = header.encoded_color_channels;
-            const colour_planes = try render.modularColourToFloat(allocator, &self.header, num_color, channels, meta.xyb_encoded, decoded.lf_dequant);
+            const colour_planes = try render.modularColourToFloat(allocator, self.par, &self.header, num_color, channels, meta.xyb_encoded, decoded.lf_dequant);
             return render.renderFrame(allocator, &self.header, header, .{
                 .colour_planes = colour_planes,
                 .extra_channels = channels[num_color..],

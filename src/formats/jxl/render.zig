@@ -827,10 +827,38 @@ fn applyPatches(image_header: *const headers.ImageHeader, planes: []FloatPlane, 
     }
 }
 
+const ModularColourTask = struct {
+    out: []FloatPlane,
+    channels: []const Plane,
+    depth: headers.BitDepth,
+    xyb: bool,
+    m: [3]f32,
+
+    fn run(t: ModularColourTask, start: usize, end: usize) Error!void {
+        if (t.xyb) {
+            // Channels are stored as Y, X, B; B is coded relative to Y.
+            for (t.out[0].data[start..end], t.out[1].data[start..end], t.out[2].data[start..end], t.channels[0].data[start..end], t.channels[1].data[start..end], t.channels[2].data[start..end]) |*x, *y, *b, cy, cx, cb| {
+                x.* = @as(f32, @floatFromInt(cx)) * t.m[0];
+                y.* = @as(f32, @floatFromInt(cy)) * t.m[1];
+                b.* = @as(f32, @floatFromInt(cb +| cy)) * t.m[2];
+            }
+            return;
+        }
+        for (t.out, t.channels[0..t.out.len]) |*dst, *src| {
+            if (t.depth.isFloat()) {
+                for (dst.data[start..end], src.data[start..end]) |*d, v| d.* = floatSample(t.depth, v);
+            } else {
+                for (dst.data[start..end], src.data[start..end]) |*d, v| d.* = @as(f32, @floatFromInt(v)) * t.m[0];
+            }
+        }
+    }
+};
+
 /// Converts the integer colour channels of a Modular frame to float planes:
 /// plain bit depth scaling, or the XYB dequantisation when `xyb`.
-pub fn modularColourToFloat(allocator: std.mem.Allocator, image_header: *const headers.ImageHeader, num_color: usize, channels: []const Plane, xyb: bool, lf_dequant: frame.LfChannelDequant) Error![]FloatPlane {
+pub fn modularColourToFloat(allocator: std.mem.Allocator, par: parallel.Parallel, image_header: *const headers.ImageHeader, num_color: usize, channels: []const Plane, xyb: bool, lf_dequant: frame.LfChannelDequant) Error![]FloatPlane {
     const metadata = &image_header.metadata;
+    if (xyb and num_color != 3) return Error.InvalidData;
     const out = try allocator.alloc(FloatPlane, num_color);
     var built: usize = 0;
     errdefer {
@@ -841,28 +869,15 @@ pub fn modularColourToFloat(allocator: std.mem.Allocator, image_header: *const h
         dst.* = try FloatPlane.initUndefined(allocator, src.width, src.height);
         built += 1;
     }
-    if (xyb) {
-        if (num_color != 3) return Error.InvalidData;
-        const m_x = lf_dequant.m_x_lf / 128.0;
-        const m_y = lf_dequant.m_y_lf / 128.0;
-        const m_b = lf_dequant.m_b_lf / 128.0;
-        // Channels are stored as Y, X, B; B is coded relative to Y.
-        for (out[0].data, out[1].data, out[2].data, channels[0].data, channels[1].data, channels[2].data) |*x, *y, *b, cy, cx, cb| {
-            x.* = @as(f32, @floatFromInt(cx)) * m_x;
-            y.* = @as(f32, @floatFromInt(cy)) * m_y;
-            b.* = @as(f32, @floatFromInt(cb +| cy)) * m_b;
-        }
-    } else {
-        const depth = metadata.bit_depth;
-        for (out, channels[0..num_color]) |*dst, *src| {
-            if (depth.isFloat()) {
-                for (dst.data, src.data) |*d, s| d.* = floatSample(depth, s);
-            } else {
-                const max_value: f32 = @floatFromInt((@as(u64, 1) << @intCast(@min(depth.bitsPerSample(), 31))) - 1);
-                const scale = 1.0 / max_value;
-                for (dst.data, src.data) |*d, s| d.* = @as(f32, @floatFromInt(s)) * scale;
-            }
-        }
-    }
+    const depth = metadata.bit_depth;
+    const max_value: f32 = @floatFromInt((@as(u64, 1) << @intCast(@min(depth.bitsPerSample(), 31))) - 1);
+    const task = ModularColourTask{
+        .out = out,
+        .channels = channels,
+        .depth = depth,
+        .xyb = xyb,
+        .m = if (xyb) .{ lf_dequant.m_x_lf / 128.0, lf_dequant.m_y_lf / 128.0, lf_dequant.m_b_lf / 128.0 } else .{ 1.0 / max_value, 0, 0 },
+    };
+    try par.forStrips(channels[0].data.len, samples_per_task, task, ModularColourTask.run);
     return out;
 }

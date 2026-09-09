@@ -358,7 +358,7 @@ pub const LfCoeff = struct {
         var sub = try image.prepareSubimage(allocator);
         defer sub.deinit(allocator);
         try sub.decode(allocator, br, 1 + lf_group_idx);
-        try sub.finish(allocator);
+        try sub.finish(allocator, .serial);
 
         // Take the planes out of the image in X, Y, B order.
         var lf_quant: [3]Plane = undefined;
@@ -432,7 +432,7 @@ pub const HfMetadata = struct {
         var sub = try image.prepareSubimage(allocator);
         defer sub.deinit(allocator);
         try sub.decode(allocator, br, 1 + 2 * num_lf_groups + lf_group_idx);
-        try sub.finish(allocator);
+        try sub.finish(allocator, .serial);
 
         const block_info_raw = &image.image_channels[2];
         const sharpness = &image.image_channels[3];
@@ -759,7 +759,7 @@ fn readEncoding(allocator: std.mem.Allocator, br: *BitReader, dct_select: Transf
             var sub = try image.prepareSubimage(allocator);
             defer sub.deinit(allocator);
             try sub.decode(allocator, br, stream_index);
-            try sub.finish(allocator);
+            try sub.finish(allocator, .serial);
             var matrix: [3]Plane = undefined;
             for (&matrix, image.image_channels) |*m, *p| {
                 m.* = p.*;
