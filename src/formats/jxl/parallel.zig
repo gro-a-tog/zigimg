@@ -88,7 +88,15 @@ pub const Parallel = struct {
 /// concurrently on Linux, the buffers are populated up front in parallel
 /// chunks instead; elsewhere this does nothing.
 pub fn prefault(par: Parallel, buffers: []const []u8) Error!void {
-    if (builtin.os.tag != .linux or !par.enabled()) return;
+    return forEachAndPrefault(par, 0, {}, noWork, buffers);
+}
+
+fn noWork(_: void, _: usize) Error!void {}
+
+/// `forEach` over `count` items, with the pre-faulting of `buffers` (see
+/// `prefault`) running on the same tasks, so that it overlaps the work.
+pub fn forEachAndPrefault(par: Parallel, count: usize, context: anytype, comptime func: fn (@TypeOf(context), usize) Error!void, buffers: []const []u8) Error!void {
+    if (builtin.os.tag != .linux or !par.enabled()) return par.forEach(count, context, func);
     var chunks: std.ArrayList([]u8) = .empty;
     defer chunks.deinit(std.heap.page_allocator);
     const chunk_len: usize = 2 << 20;
@@ -98,7 +106,18 @@ pub fn prefault(par: Parallel, buffers: []const []u8) Error!void {
             try chunks.append(std.heap.page_allocator, buffer[start..@min(start + chunk_len, buffer.len)]);
         }
     }
-    try par.forEach(chunks.items.len, @as([]const []u8, chunks.items), populate);
+    const Context = @TypeOf(context);
+    const Mixed = struct {
+        context: Context,
+        count: usize,
+        chunks: []const []u8,
+
+        fn run(m: @This(), i: usize) Error!void {
+            if (i < m.count) return func(m.context, i);
+            return populate(m.chunks, i - m.count);
+        }
+    };
+    try par.forEach(count + chunks.items.len, Mixed{ .context = context, .count = count, .chunks = chunks.items }, Mixed.run);
 }
 
 fn populate(chunks: []const []u8, i: usize) Error!void {

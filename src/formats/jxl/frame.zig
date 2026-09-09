@@ -1111,7 +1111,6 @@ pub fn decodeVarDct(self: *const Frame, allocator: std.mem.Allocator, image: *co
         lf_xyb[c] = try FloatPlane.initUndefined(allocator, dims[0], dims[1]);
         coeffs[c] = try IntPlane.initUndefined(allocator, dims[0] * 8, dims[1] * 8);
     }
-    try parallel.prefault(par, &.{ std.mem.sliceAsBytes(coeffs[0].data), std.mem.sliceAsBytes(coeffs[1].data), std.mem.sliceAsBytes(coeffs[2].data) });
 
     var shifts_buf: [MAX_DOWNSAMPLING_PASSES + 1]PassShift = undefined;
     const pass_shifts = header.passShifts(&shifts_buf);
@@ -1145,7 +1144,8 @@ pub fn decodeVarDct(self: *const Frame, allocator: std.mem.Allocator, image: *co
         .use_lf_frame = use_lf_frame,
         .has_extra = has_extra,
     };
-    try par.forEach(lf_groups.len, lf_task, LfGroupTask.run);
+    // The coefficient buffers are faulted in meanwhile; the groups use them later.
+    try parallel.forEachAndPrefault(par, lf_groups.len, lf_task, LfGroupTask.run, &.{ std.mem.sliceAsBytes(coeffs[0].data), std.mem.sliceAsBytes(coeffs[1].data), std.mem.sliceAsBytes(coeffs[2].data) });
 
     if (use_lf_frame) {
         // The LF image comes from the stored LF frame.
@@ -1190,7 +1190,7 @@ pub fn decodeVarDct(self: *const Frame, allocator: std.mem.Allocator, image: *co
             }
         }
     }
-    var hf_global = try vardct.HfGlobal.read(allocator, br, metadata.bit_depth.bitsPerSample(), num_lf_groups, num_groups, num_passes, &lf_global.hf_block_ctx, global_tree, used_transforms);
+    var hf_global = try vardct.HfGlobal.read(allocator, br, metadata.bit_depth.bitsPerSample(), num_lf_groups, num_groups, num_passes, &lf_global.hf_block_ctx, global_tree, used_transforms, par);
     defer hf_global.deinit(allocator);
 
     // Per group: the HF coefficients of every pass and the Modular part of

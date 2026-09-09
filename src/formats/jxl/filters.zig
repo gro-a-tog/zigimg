@@ -21,19 +21,21 @@ const FloatGrid = grid.View(f32);
 
 const vec_len = std.simd.suggestVectorLength(f32) orelse 4;
 
-/// Copies of consecutive rows of a plane with mirrored borders on every
-/// side, enough for the taps of a filter, so that kernels read their taps
-/// from plain pointers. Rows outside the plane mirror into it.
+/// A ring of copies of plane rows with mirrored borders on the left and
+/// right, so that kernels read their taps from plain pointers. Rows are
+/// addressed by their row index; rows outside the plane mirror into it.
 const RowRing = struct {
     data: []f32,
     stride: usize,
     width: usize,
     height: usize,
     border: usize,
+    /// Rows kept at once; a row stays until `capacity` newer rows arrive.
+    capacity: usize,
 
-    fn init(allocator: std.mem.Allocator, width: usize, height: usize, border: usize) Error!RowRing {
+    fn init(allocator: std.mem.Allocator, width: usize, height: usize, border: usize, capacity: usize) Error!RowRing {
         const stride = width + 2 * border;
-        return .{ .data = try allocator.alloc(f32, stride * (2 * border + 1)), .stride = stride, .width = width, .height = height, .border = border };
+        return .{ .data = try allocator.alloc(f32, stride * capacity), .stride = stride, .width = width, .height = height, .border = border, .capacity = capacity };
     }
 
     fn deinit(self: *RowRing, allocator: std.mem.Allocator) void {
@@ -41,21 +43,30 @@ const RowRing = struct {
         self.* = undefined;
     }
 
-    /// Pointer to sample (0, `y`) of the copy of row `y`, once loaded.
+    /// Pointer to sample (0, `y`) of the slot of row `y`.
     inline fn rowPtr(self: *const RowRing, y: isize) [*]f32 {
-        const slot: usize = @intCast(@mod(y, @as(isize, @intCast(2 * self.border + 1))));
+        const slot: usize = @intCast(@mod(y, @as(isize, @intCast(self.capacity))));
         return self.data.ptr + slot * self.stride + self.border;
     }
 
-    /// Copies row `y` of `src` (mirrored into the plane) into its slot.
-    fn load(self: *RowRing, src: FloatGrid, y: isize) void {
-        const row = src.row(mirror(y, self.height));
-        const dst = self.rowPtr(y);
-        @memcpy(dst[0..self.width], row);
+    /// Pointer to the row `y` reads as, mirrored into the plane.
+    inline fn mirroredRow(self: *const RowRing, y: isize) [*]const f32 {
+        return self.rowPtr(@intCast(mirror(y, self.height)));
+    }
+
+    /// Fills the left and right borders of the slot of row `y`.
+    fn mirrorBorders(self: *RowRing, y: isize) void {
+        const row = self.rowPtr(y);
         for (0..self.border) |i| {
-            (dst - (i + 1))[0] = row[mirror(-@as(isize, @intCast(i + 1)), self.width)];
-            dst[self.width + i] = row[mirror(@intCast(self.width + i), self.width)];
+            (row - (i + 1))[0] = row[mirror(-@as(isize, @intCast(i + 1)), self.width)];
+            row[self.width + i] = row[mirror(@intCast(self.width + i), self.width)];
         }
+    }
+
+    /// Copies plane row `y` into its slot.
+    fn load(self: *RowRing, src: FloatGrid, y: usize) void {
+        @memcpy(self.rowPtr(@intCast(y))[0..self.width], src.row(y));
+        self.mirrorBorders(@intCast(y));
     }
 };
 
@@ -82,7 +93,7 @@ pub fn mirror(offset: isize, len: usize) usize {
 //------------------------------------------------------------------------------
 // Gaborish
 
-inline fn gaborLanes(comptime n: usize, top: [*]const f32, center: [*]const f32, bottom: [*]const f32, out: []f32, weights: [2]f32, global_weight: f32) void {
+inline fn gaborLanes(comptime n: usize, top: [*]const f32, center: [*]const f32, bottom: [*]const f32, out: [*]f32, weights: [2]f32, global_weight: f32) void {
     const V = @Vector(n, f32);
     const sum_side = tap(n, top, 0) + tap(n, center, -1) + tap(n, center, 1) + tap(n, bottom, 0);
     const sum_diag = tap(n, top, -1) + tap(n, top, 1) + tap(n, bottom, -1) + tap(n, bottom, 1);
@@ -90,37 +101,13 @@ inline fn gaborLanes(comptime n: usize, top: [*]const f32, center: [*]const f32,
     out[0..n].* = result;
 }
 
-/// Rows of filter work handed to one task.
-const rows_per_task = 32;
-
-/// The Gaborish convolution of the rows of a strip.
-const GaborTask = struct {
-    input: FloatGrid,
-    output: FloatGrid,
-    weights: [2]f32,
-    allocator: std.mem.Allocator,
-
-    fn run(t: GaborTask, start: usize, end: usize) Error!void {
-        const global_weight = 1.0 / (1.0 + t.weights[0] * 4.0 + t.weights[1] * 4.0);
-        const width = t.input.width;
-        var ring = try RowRing.init(t.allocator, width, t.input.height, 1);
-        defer ring.deinit(t.allocator);
-        const first: isize = @intCast(start);
-        ring.load(t.input, first - 1);
-        ring.load(t.input, first);
-        for (start..end) |y| {
-            const iy: isize = @intCast(y);
-            ring.load(t.input, iy + 1);
-            const top = ring.rowPtr(iy - 1);
-            const center = ring.rowPtr(iy);
-            const bottom = ring.rowPtr(iy + 1);
-            const out = t.output.row(y);
-            var x: usize = 0;
-            while (x + vec_len <= width) : (x += vec_len) gaborLanes(vec_len, top + x, center + x, bottom + x, out[x..], t.weights, global_weight);
-            while (x < width) : (x += 1) gaborLanes(1, top + x, center + x, bottom + x, out[x..], t.weights, global_weight);
-        }
-    }
-};
+/// One output row of the Gaborish convolution from three padded rows.
+fn gaborRow(top: [*]const f32, center: [*]const f32, bottom: [*]const f32, out: [*]f32, width: usize, weights: [2]f32) void {
+    const global_weight = 1.0 / (1.0 + weights[0] * 4.0 + weights[1] * 4.0);
+    var x: usize = 0;
+    while (x + vec_len <= width) : (x += vec_len) gaborLanes(vec_len, top + x, center + x, bottom + x, out + x, weights, global_weight);
+    while (x < width) : (x += 1) gaborLanes(1, top + x, center + x, bottom + x, out + x, weights, global_weight);
+}
 
 //------------------------------------------------------------------------------
 // Edge-preserving filter
@@ -263,97 +250,184 @@ inline fn epf2Lanes(comptime n: usize, rows: *const [3][2 * epf_border + 1][*]co
     }
 }
 
-/// Filters `n` samples at (`x`, `y`) of every channel.
-inline fn epfLanes(comptime n: usize, comptime step: usize, rings: *const [3]RowRing, y: usize, x: usize, output: [3]FloatGrid, sigma_row: []const f32, mult_row: []const f32, channel_scale: [3]f32) void {
+/// Filters `n` samples at `x` of every channel from the seven padded rows
+/// around the current one.
+inline fn epfLanes(comptime n: usize, comptime step: usize, rows: *const [3][2 * epf_border + 1][*]const f32, x: usize, out: [3][*]f32, sigma_row: []const f32, mult_row: []const f32, channel_scale: [3]f32) void {
     const V = @Vector(n, f32);
-    const iy: isize = @intCast(y);
-    var rows: [3][2 * epf_border + 1][*]const f32 = undefined;
+    var taps: [3][2 * epf_border + 1][*]const f32 = undefined;
     inline for (0..3) |c| {
-        inline for (0..2 * epf_border + 1) |r| rows[c][r] = rings[c].rowPtr(iy + @as(isize, r) - epf_border) + x;
+        inline for (0..2 * epf_border + 1) |r| taps[c][r] = rows[c][r] + x;
     }
     const sigma: V = sigma_row[x..][0..n].*;
     const mult: V = mult_row[x..][0..n].*;
     const skip = sigma < @as(V, @splat(0.3));
 
     var centers: [3]V = undefined;
-    inline for (0..3) |c| centers[c] = tap(n, rows[c][epf_border], 0);
+    inline for (0..3) |c| centers[c] = tap(n, taps[c][epf_border], 0);
     var sums = centers;
     var sum_weights: V = @splat(1.0);
     switch (step) {
-        0 => epf0Lanes(n, &rows, mult, channel_scale, &sums, &sum_weights),
-        1 => epf1Lanes(n, &rows, mult, channel_scale, &sums, &sum_weights),
-        else => epf2Lanes(n, &rows, mult, channel_scale, centers, &sums, &sum_weights),
+        0 => epf0Lanes(n, &taps, mult, channel_scale, &sums, &sum_weights),
+        1 => epf1Lanes(n, &taps, mult, channel_scale, &sums, &sum_weights),
+        else => epf2Lanes(n, &taps, mult, channel_scale, centers, &sums, &sum_weights),
     }
     inline for (0..3) |c| {
-        output[c].row(y)[x..][0..n].* = @select(f32, skip, centers[c], sums[c] / sum_weights);
+        (out[c] + x)[0..n].* = @select(f32, skip, centers[c], sums[c] / sum_weights);
     }
 }
 
-/// The rows of one EPF stage handed to a task.
-const EpfTask = struct {
-    step: usize,
+/// One output row `y` of an EPF stage from the padded rows around it.
+fn epfRow(comptime step: usize, rows: *const [3][2 * epf_border + 1][*]const f32, out: [3][*]f32, y: usize, width: usize, sigmas: SigmaSource, params: *const frame.Epf, sigma_row: []f32, mult_row: []f32) void {
+    const step_multiplier: f32 = if (step == 0) params.sigma.pass0_sigma_scale else if (step == 2) params.sigma.pass2_sigma_scale else 1.0;
+    const border_sad_mul = params.sigma.border_sad_mul;
+    const neg_inv_sigma_base: f32 = 6.6 * (std.math.sqrt1_2 - 1.0);
+    // Sigma of the blocks on this row, with the larger multiplier on block borders.
+    const is_y_border = (y + 1) & 0b110 == 0;
+    for (sigma_row, mult_row, 0..) |*s, *m, x| {
+        const sigma = sigmas.sigma(x / 8, y / 8);
+        const border = is_y_border or (x & 7) == 0 or (x & 7) == 7;
+        const sm = if (border) step_multiplier * border_sad_mul else step_multiplier;
+        s.* = sigma;
+        m.* = neg_inv_sigma_base / sigma * sm;
+    }
+    var x: usize = 0;
+    while (x + vec_len <= width) : (x += vec_len) epfLanes(vec_len, step, rows, x, out, sigma_row, mult_row, params.channel_scale);
+    while (x < width) : (x += 1) epfLanes(1, step, rows, x, out, sigma_row, mult_row, params.channel_scale);
+}
+
+const Stage = enum { gabor, epf0, epf1, epf2 };
+
+/// Rows a stage reads above and below the row it produces.
+fn stageBorder(stage: Stage) usize {
+    return switch (stage) {
+        .gabor => 1,
+        .epf0 => 3,
+        .epf1 => 2,
+        .epf2 => 1,
+    };
+}
+
+const max_stages = 4;
+
+/// The restoration filters of a strip of rows, run in lockstep: every
+/// stage produces one row per step from the ring of its predecessor, so
+/// the intermediate rows never leave the cache. A stage lags the previous
+/// one by its border, and the strip starts early enough to feed the rows
+/// above its first output row.
+const FilterTask = struct {
     input: [3]FloatGrid,
     output: [3]FloatGrid,
+    stages: []const Stage,
+    gab: [3][2]f32,
+    epf: ?*const frame.Epf,
     sigmas: SigmaSource,
-    params: *const frame.Epf,
     allocator: std.mem.Allocator,
 
-    fn run(t: EpfTask, start: usize, end: usize) Error!void {
+    fn run(t: FilterTask, start: usize, end: usize) Error!void {
         const width = t.input[0].width;
         const height = t.input[0].height;
+        const num_stages = t.stages.len;
+
+        // Stage k lags by lag[k] rows and must run ahead of the strip by lead[k].
+        var lag: [max_stages]usize = undefined;
+        var lead: [max_stages]usize = undefined;
+        var total: usize = 0;
+        for (t.stages[1..]) |stage| total += stageBorder(stage);
+        {
+            var acc: usize = 0;
+            for (t.stages, 0..) |stage, k| {
+                if (k > 0) acc += stageBorder(stage);
+                lag[k] = acc;
+                lead[k] = total - acc;
+            }
+        }
+
+        // The input ring feeds stage 0; every other stage reads its
+        // predecessor's ring, kept as tall as that stage's window.
+        var rings: [max_stages][3]RowRing = undefined;
+        var built: usize = 0;
+        defer for (0..built) |i| rings[i / 3][i % 3].deinit(t.allocator);
+        for (0..num_stages) |k| {
+            const capacity = 2 * stageBorder(t.stages[k]) + 1;
+            for (&rings[k]) |*ring| {
+                ring.* = try RowRing.init(t.allocator, width, height, epf_border, capacity);
+                built += 1;
+            }
+        }
         const sigma_row = try t.allocator.alloc(f32, width);
         defer t.allocator.free(sigma_row);
         const mult_row = try t.allocator.alloc(f32, width);
         defer t.allocator.free(mult_row);
-        var rings: [3]RowRing = undefined;
-        var built: usize = 0;
-        defer for (rings[0..built]) |*r| r.deinit(t.allocator);
-        for (&rings) |*r| {
-            r.* = try RowRing.init(t.allocator, width, height, epf_border);
-            built += 1;
-        }
-        switch (t.step) {
-            0 => t.rows(0, &rings, start, end, sigma_row, mult_row),
-            1 => t.rows(1, &rings, start, end, sigma_row, mult_row),
-            else => t.rows(2, &rings, start, end, sigma_row, mult_row),
-        }
-    }
 
-    fn rows(t: EpfTask, comptime step: usize, rings: *[3]RowRing, start: usize, end: usize, sigma_row: []f32, mult_row: []f32) void {
-        const params = t.params;
-        const step_multiplier: f32 = if (step == 0) params.sigma.pass0_sigma_scale else if (step == 2) params.sigma.pass2_sigma_scale else 1.0;
-        const border_sad_mul = params.sigma.border_sad_mul;
-        const neg_inv_sigma_base: f32 = 6.6 * (std.math.sqrt1_2 - 1.0);
-        const width = t.input[0].width;
-        const first: isize = @intCast(start);
-        for (rings, t.input) |*ring, input| {
-            var y = first - epf_border;
-            while (y < first + epf_border) : (y += 1) ring.load(input, y);
-        }
-        for (start..end) |y| {
-            const iy: isize = @intCast(y);
-            for (rings, t.input) |*ring, input| ring.load(input, iy + epf_border);
-
-            // Sigma of the blocks on this row, with the larger multiplier on block borders.
-            const is_y_border = (y + 1) & 0b110 == 0;
-            for (sigma_row, mult_row, 0..) |*s, *m, x| {
-                const sigma = t.sigmas.sigma(x / 8, y / 8);
-                const border = is_y_border or (x & 7) == 0 or (x & 7) == 7;
-                const sm = if (border) step_multiplier * border_sad_mul else step_multiplier;
-                s.* = sigma;
-                m.* = neg_inv_sigma_base / sigma * sm;
+        const first_tick: isize = @as(isize, @intCast(start)) - @as(isize, @intCast(total));
+        const last_tick: isize = @as(isize, @intCast(end)) - 1 + @as(isize, @intCast(total));
+        const input_border = stageBorder(t.stages[0]);
+        var loaded: isize = @as(isize, @max(first_tick - @as(isize, @intCast(input_border)), 0)) - 1;
+        var tick = first_tick;
+        while (tick <= last_tick) : (tick += 1) {
+            // Bring the input rows the first stage needs into its ring.
+            const needed = @min(tick + @as(isize, @intCast(input_border)), @as(isize, @intCast(height)) - 1);
+            while (loaded < needed) {
+                loaded += 1;
+                for (&rings[0], t.input) |*ring, input| ring.load(input, @intCast(loaded));
             }
-            var x: usize = 0;
-            while (x + vec_len <= width) : (x += vec_len) epfLanes(vec_len, step, rings, y, x, t.output, sigma_row, mult_row, params.channel_scale);
-            while (x < width) : (x += 1) epfLanes(1, step, rings, y, x, t.output, sigma_row, mult_row, params.channel_scale);
+            for (t.stages, 0..) |stage, k| {
+                const y = tick - @as(isize, @intCast(lag[k]));
+                if (y < 0 or y >= @as(isize, @intCast(height))) continue;
+                if (y < @as(isize, @intCast(start)) - @as(isize, @intCast(lead[k])) or y >= @as(isize, @intCast(end + lead[k]))) continue;
+                const last = k + 1 == num_stages;
+                var out: [3][*]f32 = undefined;
+                for (0..3) |c| out[c] = if (last) t.output[c].row(@intCast(y)).ptr else rings[k + 1][c].rowPtr(y);
+                const source = &rings[k];
+                switch (stage) {
+                    .gabor => for (0..3) |c| gaborRow(source[c].mirroredRow(y - 1), source[c].mirroredRow(y), source[c].mirroredRow(y + 1), out[c], width, t.gab[c]),
+                    .epf0, .epf1, .epf2 => {
+                        var rows: [3][2 * epf_border + 1][*]const f32 = undefined;
+                        for (0..3) |c| {
+                            for (0..2 * epf_border + 1) |r| rows[c][r] = source[c].mirroredRow(y + @as(isize, @intCast(r)) - epf_border);
+                        }
+                        switch (stage) {
+                            .epf0 => epfRow(0, &rows, out, @intCast(y), width, t.sigmas, t.epf.?, sigma_row, mult_row),
+                            .epf1 => epfRow(1, &rows, out, @intCast(y), width, t.sigmas, t.epf.?, sigma_row, mult_row),
+                            else => epfRow(2, &rows, out, @intCast(y), width, t.sigmas, t.epf.?, sigma_row, mult_row),
+                        }
+                    },
+                }
+                if (!last) {
+                    for (&rings[k + 1]) |*ring| ring.mirrorBorders(y);
+                }
+            }
         }
     }
 };
 
+/// Rows of filter work handed to one task; the stages recompute their
+/// borders around each strip, so taller strips waste less.
+const rows_per_task = 64;
+
 /// Applies the Gaborish convolution and the edge-preserving filter stages
-/// to three colour planes in place, alternating between the planes and one
-/// set of scratch planes.
+/// to three colour planes in place.
 pub fn restore(allocator: std.mem.Allocator, par: parallel.Parallel, planes: [3]*FloatPlane, gab: ?[3][2]f32, epf: ?*const frame.Epf, sigmas: SigmaSource) Error!void {
+    var stages: [max_stages]Stage = undefined;
+    var num_stages: usize = 0;
+    if (gab != null) {
+        stages[num_stages] = .gabor;
+        num_stages += 1;
+    }
+    if (epf) |params| {
+        if (params.iters == 3) {
+            stages[num_stages] = .epf0;
+            num_stages += 1;
+        }
+        stages[num_stages] = .epf1;
+        num_stages += 1;
+        if (params.iters >= 2) {
+            stages[num_stages] = .epf2;
+            num_stages += 1;
+        }
+    }
+    if (num_stages == 0) return;
+
     const width = planes[0].width;
     const height = planes[0].height;
     var scratch: [3]FloatPlane = @splat(FloatPlane.empty);
@@ -361,34 +435,18 @@ pub fn restore(allocator: std.mem.Allocator, par: parallel.Parallel, planes: [3]
     for (&scratch) |*p| p.* = try FloatPlane.initUndefined(allocator, width, height);
     try parallel.prefault(par, &.{ std.mem.sliceAsBytes(scratch[0].data), std.mem.sliceAsBytes(scratch[1].data), std.mem.sliceAsBytes(scratch[2].data) });
 
-    var current = planes;
-    var next = [3]*FloatPlane{ &scratch[0], &scratch[1], &scratch[2] };
-    if (gab) |weights| {
-        for (current, next, weights) |src, dst, w| {
-            try par.forStrips(height, rows_per_task, GaborTask{ .input = src.view(), .output = dst.view(), .weights = w, .allocator = allocator }, GaborTask.run);
-        }
-        std.mem.swap([3]*FloatPlane, &current, &next);
-    }
-    if (epf) |params| {
-        const stages = [_]?usize{ if (params.iters == 3) 0 else null, 1, if (params.iters >= 2) 2 else null };
-        for (stages) |maybe_stage| {
-            const stage = maybe_stage orelse continue;
-            const task = EpfTask{
-                .step = stage,
-                .input = .{ current[0].view(), current[1].view(), current[2].view() },
-                .output = .{ next[0].view(), next[1].view(), next[2].view() },
-                .sigmas = sigmas,
-                .params = params,
-                .allocator = allocator,
-            };
-            try par.forStrips(height, rows_per_task, task, EpfTask.run);
-            std.mem.swap([3]*FloatPlane, &current, &next);
-        }
-    }
+    const task = FilterTask{
+        .input = .{ planes[0].view(), planes[1].view(), planes[2].view() },
+        .output = .{ scratch[0].view(), scratch[1].view(), scratch[2].view() },
+        .stages = stages[0..num_stages],
+        .gab = gab orelse @splat(.{ 0, 0 }),
+        .epf = epf,
+        .sigmas = sigmas,
+        .allocator = allocator,
+    };
+    try par.forStrips(height, rows_per_task, task, FilterTask.run);
     // Leave the result in `planes` by swapping buffers rather than copying.
-    if (current[0] != planes[0]) {
-        for (planes, &scratch) |plane, *s| std.mem.swap(FloatPlane, plane, s);
-    }
+    for (planes, &scratch) |plane, *s| std.mem.swap(FloatPlane, plane, s);
 }
 
 test "mirror" {
@@ -403,14 +461,14 @@ test "row rings mirror rows and borders" {
     var plane = try FloatPlane.init(std.testing.allocator, 3, 2);
     defer plane.deinit(std.testing.allocator);
     for (plane.data, 0..) |*v, i| v.* = @floatFromInt(i);
-    var ring = try RowRing.init(std.testing.allocator, 3, 2, 2);
+    var ring = try RowRing.init(std.testing.allocator, 3, 2, 2, 3);
     defer ring.deinit(std.testing.allocator);
     ring.load(plane.view(), 0);
-    ring.load(plane.view(), -2);
+    ring.load(plane.view(), 1);
     // Row 0 is 0 1 2, mirrored to 1 0 | 0 1 2 | 2 1.
     try std.testing.expectEqualSlices(f32, &[_]f32{ 1, 0, 0, 1, 2, 2, 1 }, (ring.rowPtr(0) - 2)[0..7]);
-    // Two rows above the top mirrors row 1.
-    try std.testing.expectEqualSlices(f32, &[_]f32{ 4, 3, 3, 4, 5, 5, 4 }, (ring.rowPtr(-2) - 2)[0..7]);
+    // Two rows above the top read as row 1.
+    try std.testing.expectEqualSlices(f32, &[_]f32{ 4, 3, 3, 4, 5, 5, 4 }, (ring.mirroredRow(-2) - 2)[0..7]);
 }
 
 test "gaborish keeps flat areas flat" {
