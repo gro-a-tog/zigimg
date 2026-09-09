@@ -271,8 +271,9 @@ inline fn epfLanes(comptime n: usize, comptime step: usize, rows: *const [3][2 *
         1 => epf1Lanes(n, &taps, mult, channel_scale, &sums, &sum_weights),
         else => epf2Lanes(n, &taps, mult, channel_scale, centers, &sums, &sum_weights),
     }
+    const inv_weights = @as(V, @splat(1.0)) / sum_weights;
     inline for (0..3) |c| {
-        (out[c] + x)[0..n].* = @select(f32, skip, centers[c], sums[c] / sum_weights);
+        (out[c] + x)[0..n].* = @select(f32, skip, centers[c], sums[c] * inv_weights);
     }
 }
 
@@ -281,14 +282,26 @@ fn epfRow(comptime step: usize, rows: *const [3][2 * epf_border + 1][*]const f32
     const step_multiplier: f32 = if (step == 0) params.sigma.pass0_sigma_scale else if (step == 2) params.sigma.pass2_sigma_scale else 1.0;
     const border_sad_mul = params.sigma.border_sad_mul;
     const neg_inv_sigma_base: f32 = 6.6 * (std.math.sqrt1_2 - 1.0);
-    // Sigma of the blocks on this row, with the larger multiplier on block borders.
+    // Sigma of the blocks on this row, with the larger multiplier on the
+    // border samples of every block.
     const is_y_border = (y + 1) & 0b110 == 0;
-    for (sigma_row, mult_row, 0..) |*s, *m, x| {
-        const sigma = sigmas.sigma(x / 8, y / 8);
-        const border = is_y_border or (x & 7) == 0 or (x & 7) == 7;
-        const sm = if (border) step_multiplier * border_sad_mul else step_multiplier;
-        s.* = sigma;
-        m.* = neg_inv_sigma_base / sigma * sm;
+    const inner = step_multiplier;
+    const border = step_multiplier * border_sad_mul;
+    var bx: usize = 0;
+    while (bx * 8 < width) : (bx += 1) {
+        const sigma = sigmas.sigma(bx, y / 8);
+        const inv = neg_inv_sigma_base / sigma;
+        const x0 = bx * 8;
+        const len = @min(8, width - x0);
+        @memset(sigma_row[x0 .. x0 + len], sigma);
+        const m = mult_row[x0 .. x0 + len];
+        if (is_y_border) {
+            @memset(m, inv * border);
+        } else {
+            @memset(m, inv * inner);
+            m[0] = inv * border;
+            if (len == 8) m[7] = inv * border;
+        }
     }
     var x: usize = 0;
     while (x + vec_len <= width) : (x += vec_len) epfLanes(vec_len, step, rows, x, out, sigma_row, mult_row, params.channel_scale);
