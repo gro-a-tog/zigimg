@@ -14,8 +14,6 @@ const headers = @import("headers.zig");
 const BitReader = bit_reader.BitReader;
 const FloatPlane = grid.Plane(f32);
 
-pub const Error = Image.ReadError;
-
 //------------------------------------------------------------------------------
 // Patches
 
@@ -62,7 +60,7 @@ pub const PatchRef = struct {
 pub const Patches = struct {
     refs: []PatchRef,
 
-    pub fn read(allocator: std.mem.Allocator, br: *BitReader, image: *const headers.ImageHeader, frame_width: u32, frame_height: u32) Error!Patches {
+    pub fn read(allocator: std.mem.Allocator, br: *BitReader, image: *const headers.ImageHeader, frame_width: u32, frame_height: u32) !Patches {
         const num_extra = image.metadata.extra_channels.len;
         var alpha_indices: std.ArrayList(u32) = .empty;
         defer alpha_indices.deinit(allocator);
@@ -79,7 +77,7 @@ pub const Patches = struct {
         const max_refs: u32 = @intCast(@min(1 << 24, @as(u64, frame_width) * frame_height / 16));
         const max_patches = max_refs * 4;
         const num_refs = try reader.read(allocator, br, 0);
-        if (num_refs > max_refs) return Error.InvalidData;
+        if (num_refs > max_refs) return error.InvalidData;
 
         const refs = try allocator.alloc(PatchRef, num_refs);
         var built: usize = 0;
@@ -90,14 +88,14 @@ pub const Patches = struct {
         var total_patches: u32 = 0;
         for (refs) |*ref| {
             const ref_idx = try reader.read(allocator, br, 1);
-            if (ref_idx >= 4) return Error.InvalidData;
+            if (ref_idx >= 4) return error.InvalidData;
             const x0 = try reader.read(allocator, br, 3);
             const y0 = try reader.read(allocator, br, 3);
             const width = try reader.read(allocator, br, 2) + 1;
             const height = try reader.read(allocator, br, 2) + 1;
             const count = try reader.read(allocator, br, 7) + 1;
             total_patches += count;
-            if (total_patches > max_patches) return Error.InvalidData;
+            if (total_patches > max_patches) return error.InvalidData;
 
             const targets = try allocator.alloc(PatchTarget, count);
             var targets_built: usize = 0;
@@ -112,8 +110,8 @@ pub const Patches = struct {
                 if (prev) |p| {
                     const dx = bit_reader.unpackSigned(try reader.read(allocator, br, 6));
                     const dy = bit_reader.unpackSigned(try reader.read(allocator, br, 6));
-                    x = std.math.add(i32, p[0], dx) catch return Error.InvalidData;
-                    y = std.math.add(i32, p[1], dy) catch return Error.InvalidData;
+                    x = std.math.add(i32, p[0], dx) catch return error.InvalidData;
+                    y = std.math.add(i32, p[1], dy) catch return error.InvalidData;
                 } else {
                     x = @intCast(try reader.read(allocator, br, 4));
                     y = @intCast(try reader.read(allocator, br, 4));
@@ -123,7 +121,7 @@ pub const Patches = struct {
                 errdefer allocator.free(blending);
                 for (blending) |*b| {
                     const raw_mode = try reader.read(allocator, br, 5);
-                    const mode = std.enums.fromInt(PatchBlendMode, raw_mode) orelse return Error.InvalidData;
+                    const mode = std.enums.fromInt(PatchBlendMode, raw_mode) orelse return error.InvalidData;
                     var alpha_channel: u32 = if (alpha_indices.items.len > 0) alpha_indices.items[0] else 0;
                     if (raw_mode >= 4 and alpha_indices.items.len >= 2) {
                         alpha_channel = try reader.read(allocator, br, 8);
@@ -171,7 +169,7 @@ pub const Splines = struct {
     splines: []QuantSpline,
     quant_adjust: i32,
 
-    pub fn read(allocator: std.mem.Allocator, br: *BitReader, frame_width: u32, frame_height: u32) Error!Splines {
+    pub fn read(allocator: std.mem.Allocator, br: *BitReader, frame_width: u32, frame_height: u32) !Splines {
         var histograms = try entropy.Histograms.read(allocator, br, 6);
         defer histograms.deinit();
         var reader = entropy.SymbolReader.init(&histograms);
@@ -180,7 +178,7 @@ pub const Splines = struct {
 
         const num_pixels: usize = @as(usize, frame_width) * frame_height;
         const num_splines_raw: usize = try reader.read(allocator, br, 2);
-        if (num_splines_raw >= @min(MAX_SPLINES, num_pixels / 4)) return Error.InvalidData;
+        if (num_splines_raw >= @min(MAX_SPLINES, num_pixels / 4)) return error.InvalidData;
         const num_splines = num_splines_raw + 1;
 
         const starts = try allocator.alloc([2]i64, num_splines);
@@ -205,7 +203,7 @@ pub const Splines = struct {
         for (splines, starts) |*spline, start| {
             const num_points: usize = try reader.read(allocator, br, 3);
             total_points += num_points;
-            if (total_points > max_points) return Error.InvalidData;
+            if (total_points > max_points) return error.InvalidData;
             const points = try allocator.alloc([2]i64, num_points + 1);
             errdefer allocator.free(points);
             points[0] = start;
@@ -215,7 +213,7 @@ pub const Splines = struct {
                 delta[0] += bit_reader.unpackSigned(try reader.read(allocator, br, 4));
                 delta[1] += bit_reader.unpackSigned(try reader.read(allocator, br, 4));
                 const next = [2]i64{ current[0] + delta[0], current[1] + delta[1] };
-                if (next[0] == current[0] and next[1] == current[1]) return Error.InvalidData;
+                if (next[0] == current[0] and next[1] == current[1]) return error.InvalidData;
                 current = next;
                 p.* = current;
             }
@@ -273,7 +271,7 @@ const SplineArc = struct {
 };
 
 /// Centripetal Catmull-Rom interpolation of the control points, 16 segments each.
-fn upsampledPoints(allocator: std.mem.Allocator, points: []const [2]i64) Error![]Point {
+fn upsampledPoints(allocator: std.mem.Allocator, points: []const [2]i64) ![]Point {
     if (points.len == 1) {
         const out = try allocator.alloc(Point, 1);
         out[0] = .{ .x = @floatFromInt(points[0][0]), .y = @floatFromInt(points[0][1]) };
@@ -307,7 +305,7 @@ fn upsampledPoints(allocator: std.mem.Allocator, points: []const [2]i64) Error![
 }
 
 /// Resamples the curve into arcs of unit length.
-fn splineArcs(allocator: std.mem.Allocator, upsampled: []const Point) Error![]SplineArc {
+fn splineArcs(allocator: std.mem.Allocator, upsampled: []const Point) ![]SplineArc {
     var out: std.ArrayList(SplineArc) = .empty;
     errdefer out.deinit(allocator);
     var current = upsampled[0];
@@ -359,7 +357,7 @@ fn erf(x: f32) f32 {
 }
 
 /// Draws the splines onto the XYB colour planes of the frame.
-pub fn renderSplines(allocator: std.mem.Allocator, planes: [3]*FloatPlane, splines: *const Splines, base_correlation: [2]f32) Error!void {
+pub fn renderSplines(allocator: std.mem.Allocator, planes: [3]*FloatPlane, splines: *const Splines, base_correlation: [2]f32) !void {
     const channel_weights = [4]f32{ 0.0042, 0.075, 0.07, 0.3333 };
     const quant_adjust: f32 = @floatFromInt(splines.quant_adjust);
     const inverted_qa: f32 = if (quant_adjust >= 0.0) 1.0 / (1.0 + quant_adjust / 8.0) else 1.0 - quant_adjust / 8.0;
@@ -427,7 +425,7 @@ pub fn renderSplines(allocator: std.mem.Allocator, planes: [3]*FloatPlane, splin
 pub const NoiseParams = struct {
     lut: [8]f32,
 
-    pub fn read(br: *BitReader) Error!NoiseParams {
+    pub fn read(br: *BitReader) !NoiseParams {
         var params: NoiseParams = undefined;
         for (&params.lut) |*v| v.* = @as(f32, @floatFromInt(try br.readBits(10))) / 1024.0;
         return params;
@@ -479,7 +477,7 @@ const XorShift128Plus = struct {
 };
 
 /// Generates the three convolved noise planes of a frame.
-fn noisePlanes(allocator: std.mem.Allocator, width: usize, height: usize, group_dim: usize, visible_frames: usize, invisible_frames: usize) Error![3]FloatPlane {
+fn noisePlanes(allocator: std.mem.Allocator, width: usize, height: usize, group_dim: usize, visible_frames: usize, invisible_frames: usize) ![3]FloatPlane {
     const seed0 = (@as(u64, @intCast(visible_frames)) << 32) +% @as(u64, @intCast(invisible_frames));
     var raw: [3]FloatPlane = @splat(FloatPlane.empty);
     defer for (&raw) |*p| p.deinit(allocator);
@@ -536,7 +534,7 @@ fn noisePlanes(allocator: std.mem.Allocator, width: usize, height: usize, group_
 }
 
 /// Adds synthesised noise to the XYB colour planes.
-pub fn renderNoise(allocator: std.mem.Allocator, planes: [3]*FloatPlane, params: *const NoiseParams, group_dim: usize, visible_frames: usize, invisible_frames: usize, base_correlation: [2]f32) Error!void {
+pub fn renderNoise(allocator: std.mem.Allocator, planes: [3]*FloatPlane, params: *const NoiseParams, group_dim: usize, visible_frames: usize, invisible_frames: usize, base_correlation: [2]f32) !void {
     const width = planes[0].width;
     const height = planes[0].height;
     var noise = try noisePlanes(allocator, width, height, group_dim, visible_frames, invisible_frames);

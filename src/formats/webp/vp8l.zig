@@ -9,8 +9,6 @@
 const std = @import("std");
 const Image = @import("../../Image.zig");
 
-pub const Error = Image.ReadError;
-
 pub const VP8L_MAGIC_BYTE: u8 = 0x2f;
 const VP8L_IMAGE_SIZE_BITS = 14;
 const VP8L_VERSION_BITS = 3;
@@ -201,7 +199,7 @@ const TableStorage = struct {
     segments: std.ArrayList([]HuffmanCode) = .empty,
     used: usize = 0,
 
-    fn init(allocator: std.mem.Allocator, size: usize) Error!TableStorage {
+    fn init(allocator: std.mem.Allocator, size: usize) !TableStorage {
         var storage = TableStorage{};
         errdefer storage.deinit(allocator);
         const root = try allocator.alloc(HuffmanCode, size);
@@ -217,7 +215,7 @@ const TableStorage = struct {
 
     /// Make sure `total_size` entries are available in the current segment,
     /// allocating a new one otherwise.
-    fn reserve(self: *TableStorage, allocator: std.mem.Allocator, total_size: usize) Error!void {
+    fn reserve(self: *TableStorage, allocator: std.mem.Allocator, total_size: usize) !void {
         const segment = self.segments.items[self.segments.items.len - 1];
         if (self.used + total_size >= segment.len) {
             const segment_size = @max(total_size, segment.len);
@@ -403,7 +401,7 @@ fn buildHuffmanTable(root_table: ?[]HuffmanCode, root_bits: u32, code_lengths: [
 
 /// Builds the table into `storage` (if given) at the current write position.
 /// Returns the table size or 0 on invalid tree.
-fn buildHuffmanTableInto(allocator: std.mem.Allocator, storage: ?*TableStorage, root_bits: u32, code_lengths: []const u8) Error!usize {
+fn buildHuffmanTableInto(allocator: std.mem.Allocator, storage: ?*TableStorage, root_bits: u32, code_lengths: []const u8) !usize {
     const total_size = buildHuffmanTable(null, root_bits, code_lengths, null);
     if (total_size == 0) return 0;
     const table_storage = storage orelse return total_size;
@@ -480,13 +478,13 @@ const Decoder = struct {
         self.transforms_seen = 0;
     }
 
-    fn readHuffmanCodeLengths(self: *Decoder, code_length_code_lengths: []const u8, num_symbols: usize, code_lengths: []u8) Error!void {
+    fn readHuffmanCodeLengths(self: *Decoder, code_length_code_lengths: []const u8, num_symbols: usize, code_lengths: []u8) !void {
         const br = &self.br;
         var tables: [1 << LENGTHS_TABLE_BITS]HuffmanCode = undefined;
         var sorted: [NUM_CODE_LENGTH_CODES]u16 = undefined;
 
         if (buildHuffmanTable(&tables, LENGTHS_TABLE_BITS, code_length_code_lengths, &sorted) == 0) {
-            return Error.InvalidData;
+            return error.InvalidData;
         }
 
         var max_symbol: usize = undefined;
@@ -494,7 +492,7 @@ const Decoder = struct {
             const length_nbits = 2 + 2 * br.readBits(3);
             max_symbol = 2 + br.readBits(length_nbits);
             if (max_symbol > num_symbols) {
-                return Error.InvalidData;
+                return error.InvalidData;
             }
         } else {
             max_symbol = num_symbols;
@@ -520,7 +518,7 @@ const Decoder = struct {
                 const repeat_offset = code_length_repeat_offsets[slot];
                 var repeat: usize = br.readBits(extra_bits) + repeat_offset;
                 if (symbol + repeat > num_symbols) {
-                    return Error.InvalidData;
+                    return error.InvalidData;
                 }
                 const length: u8 = if (use_prev) prev_code_len else 0;
                 while (repeat > 0) : (repeat -= 1) {
@@ -534,7 +532,7 @@ const Decoder = struct {
     /// Reads one Huffman code of `alphabet_size` symbols and builds its lookup
     /// table into `table` (if given). `code_lengths` is a pre-allocated scratch
     /// buffer. Returns the table size.
-    fn readHuffmanCode(self: *Decoder, alphabet_size: usize, code_lengths: []u8, table: ?*TableStorage) Error!usize {
+    fn readHuffmanCode(self: *Decoder, alphabet_size: usize, code_lengths: []u8, table: ?*TableStorage) !usize {
         const br = &self.br;
         const simple_code = br.readBits(1) != 0;
 
@@ -545,12 +543,12 @@ const Decoder = struct {
             const first_symbol_len_code = br.readBits(1);
             // The first code is either 1 bit or 8 bit code.
             var symbol = br.readBits(if (first_symbol_len_code == 0) 1 else 8);
-            if (symbol >= alphabet_size) return Error.InvalidData;
+            if (symbol >= alphabet_size) return error.InvalidData;
             code_lengths[symbol] = 1;
             // The second code (if present), is always 8 bits long.
             if (num_symbols == 2) {
                 symbol = br.readBits(8);
-                if (symbol >= alphabet_size) return Error.InvalidData;
+                if (symbol >= alphabet_size) return error.InvalidData;
                 code_lengths[symbol] = 1;
             }
         } else { // Decode Huffman-coded code lengths.
@@ -564,15 +562,15 @@ const Decoder = struct {
             try self.readHuffmanCodeLengths(&code_length_code_lengths, alphabet_size, code_lengths);
         }
 
-        if (br.eos) return Error.InvalidData;
+        if (br.eos) return error.InvalidData;
         const size = try buildHuffmanTableInto(self.allocator, table, HUFFMAN_TABLE_BITS, code_lengths[0..alphabet_size]);
         if (size == 0) {
-            return Error.InvalidData;
+            return error.InvalidData;
         }
         return size;
     }
 
-    fn readHuffmanCodes(self: *Decoder, xsize: u32, ysize: u32, color_cache_bits: u32, allow_recursion: bool) Error!void {
+    fn readHuffmanCodes(self: *Decoder, xsize: u32, ysize: u32, color_cache_bits: u32, allow_recursion: bool) !void {
         const allocator = self.allocator;
         const br = &self.br;
         const hdr = &self.hdr;
@@ -625,7 +623,7 @@ const Decoder = struct {
             }
         }
 
-        if (br.eos) return Error.InvalidData;
+        if (br.eos) return error.InvalidData;
 
         try self.readHuffmanCodesHelper(color_cache_bits, num_htree_groups, num_htree_groups_max, mapping);
 
@@ -634,14 +632,14 @@ const Decoder = struct {
         huffman_image = null;
     }
 
-    fn readHuffmanCodesHelper(self: *Decoder, color_cache_bits: u32, num_htree_groups: usize, num_htree_groups_max: usize, mapping: ?[]const i32) Error!void {
+    fn readHuffmanCodesHelper(self: *Decoder, color_cache_bits: u32, num_htree_groups: usize, num_htree_groups_max: usize, mapping: ?[]const i32) !void {
         const allocator = self.allocator;
         const hdr = &self.hdr;
         const max_alphabet_size: usize = alphabet_sizes[0] + (if (color_cache_bits > 0) @as(usize, 1) << @intCast(color_cache_bits) else 0);
         const table_size = table_sizes[color_cache_bits];
 
         if ((mapping == null and num_htree_groups != num_htree_groups_max) or num_htree_groups > num_htree_groups_max) {
-            return Error.InvalidData;
+            return error.InvalidData;
         }
 
         const code_lengths = try allocator.alloc(u8, max_alphabet_size);
@@ -709,7 +707,7 @@ const Decoder = struct {
         return &hdr.htree_groups[meta_index];
     }
 
-    fn decodeImageData(self: *Decoder, data: []u32, width: usize, height: usize) Error!void {
+    fn decodeImageData(self: *Decoder, data: []u32, width: usize, height: usize) !void {
         const br = &self.br;
         const hdr = &self.hdr;
         var src: usize = 0;
@@ -760,7 +758,7 @@ const Decoder = struct {
 
                     if (br.isEndOfStream()) break;
                     if (src < dist or src_end - src < length) {
-                        return Error.InvalidData;
+                        return error.InvalidData;
                     }
                     copyBlock32b(data, src, dist, length);
                     src += length;
@@ -777,14 +775,14 @@ const Decoder = struct {
                     }
                 } else if (code < color_cache_limit) { // Color cache
                     const key = code - len_code_limit;
-                    const cache = color_cache orelse return Error.InvalidData;
+                    const cache = color_cache orelse return error.InvalidData;
                     while (last_cached < src) : (last_cached += 1) {
                         colorCacheInsert(cache, color_cache_shift, data[last_cached]);
                     }
                     data[src] = cache[key];
                     advance_by_one = true;
                 } else { // Not reached
-                    return Error.InvalidData;
+                    return error.InvalidData;
                 }
             }
 
@@ -806,22 +804,22 @@ const Decoder = struct {
         br.eos = br.isEndOfStream();
         if (br.eos) {
             // if we are past the end of buffer (eos=1), then this is a real bitstream error.
-            return Error.InvalidData;
+            return error.InvalidData;
         }
     }
 
-    fn readTransform(self: *Decoder, xsize: *u32, ysize: u32) Error!void {
+    fn readTransform(self: *Decoder, xsize: *u32, ysize: u32) !void {
         const br = &self.br;
         const transform_type: TransformType = @fromBackingInt(@intCast(br.readBits(2)));
 
         // Each transform type can only be present once in the stream.
         const type_bit = @as(u4, 1) << @backingInt(transform_type);
         if (self.transforms_seen & type_bit != 0) {
-            return Error.InvalidData; // Already there, let's not accept the second same transform.
+            return error.InvalidData; // Already there, let's not accept the second same transform.
         }
         self.transforms_seen |= type_bit;
 
-        if (self.next_transform >= NUM_TRANSFORMS) return Error.InvalidData;
+        if (self.next_transform >= NUM_TRANSFORMS) return error.InvalidData;
         const transform = &self.transforms[self.next_transform];
         transform.* = .{
             .type = transform_type,
@@ -854,7 +852,7 @@ const Decoder = struct {
 
     // For security reason, we need to remap the color map to span
     // the total possible bundled values, and not just the num_colors.
-    fn expandColorMap(self: *Decoder, num_colors: u32, transform: *Transform) Error!void {
+    fn expandColorMap(self: *Decoder, num_colors: u32, transform: *Transform) !void {
         const final_num_colors = @as(usize, 1) << @intCast(@as(u32, 8) >> transform.bits);
         const new_color_map = try self.allocator.alloc(u32, final_num_colors);
         const data = transform.data.?;
@@ -883,7 +881,7 @@ const Decoder = struct {
     /// metadata is left in `self.hdr` and null is returned: the caller must
     /// then call `decodeImageData`. For sub-streams (transform data, meta
     /// Huffman image), the decoded pixels are returned and the metadata cleared.
-    fn decodeImageStream(self: *Decoder, xsize: u32, ysize: u32, is_level0: bool) Error!(if (true) []u32 else void) {
+    fn decodeImageStream(self: *Decoder, xsize: u32, ysize: u32, is_level0: bool) Image.ReadError![]u32 {
         const allocator = self.allocator;
         const br = &self.br;
         const hdr = &self.hdr;
@@ -902,7 +900,7 @@ const Decoder = struct {
         if (br.readBits(1) != 0) {
             color_cache_bits = br.readBits(4);
             if (!(color_cache_bits >= 1 and color_cache_bits <= MAX_CACHE_BITS)) {
-                return Error.InvalidData;
+                return error.InvalidData;
             }
         }
 
@@ -931,7 +929,7 @@ const Decoder = struct {
 
         // Use the Huffman trees to decode the LZ77 encoded data.
         try self.decodeImageData(data, transform_xsize, transform_ysize);
-        if (br.eos) return Error.InvalidData;
+        if (br.eos) return error.InvalidData;
 
         hdr.clear(allocator); // Clean up temporary data behind.
         return data;
@@ -940,7 +938,7 @@ const Decoder = struct {
     /// Applies the inverse transforms (in reverse order of appearance) to the
     /// decoded `pixels` (of size `self.width * height`), returning the final
     /// image of `final_width * height` pixels. Takes ownership of `pixels`.
-    fn applyInverseTransforms(self: *Decoder, pixels: []u32, final_width: u32, height: u32) Error![]u32 {
+    fn applyInverseTransforms(self: *Decoder, pixels: []u32, final_width: u32, height: u32) ![]u32 {
         const allocator = self.allocator;
         var current = pixels;
         var current_width: usize = self.width;
@@ -1299,17 +1297,17 @@ pub const DecodedImage = struct {
 };
 
 /// Decodes a complete VP8L bitstream (the payload of a "VP8L" chunk).
-pub fn decode(allocator: std.mem.Allocator, data: []const u8) Error!DecodedImage {
+pub fn decode(allocator: std.mem.Allocator, data: []const u8) !DecodedImage {
     var dec = Decoder{ .allocator = allocator, .br = BitReader.init(data) };
     defer dec.deinit();
     const br = &dec.br;
 
-    if (br.readBits(8) != VP8L_MAGIC_BYTE) return Error.InvalidData;
+    if (br.readBits(8) != VP8L_MAGIC_BYTE) return error.InvalidData;
     const width = br.readBits(VP8L_IMAGE_SIZE_BITS) + 1;
     const height = br.readBits(VP8L_IMAGE_SIZE_BITS) + 1;
     const has_alpha = br.readBits(1) != 0;
-    if (br.readBits(VP8L_VERSION_BITS) != 0) return Error.InvalidData;
-    if (br.eos) return Error.InvalidData;
+    if (br.readBits(VP8L_VERSION_BITS) != 0) return error.InvalidData;
+    if (br.eos) return error.InvalidData;
 
     const argb = try decodeStream(&dec, width, height);
     return .{
@@ -1322,7 +1320,7 @@ pub fn decode(allocator: std.mem.Allocator, data: []const u8) Error!DecodedImage
 
 /// Decodes a headerless VP8L image stream of known dimensions, as used by the
 /// "ALPH" chunk (compression method 1), returning the alpha plane.
-pub fn decodeAlpha(allocator: std.mem.Allocator, data: []const u8, width: u32, height: u32) Error![]u8 {
+pub fn decodeAlpha(allocator: std.mem.Allocator, data: []const u8, width: u32, height: u32) ![]u8 {
     var dec = Decoder{ .allocator = allocator, .br = BitReader.init(data) };
     defer dec.deinit();
 
@@ -1337,7 +1335,7 @@ pub fn decodeAlpha(allocator: std.mem.Allocator, data: []const u8, width: u32, h
     return alpha;
 }
 
-fn decodeStream(dec: *Decoder, width: u32, height: u32) Error![]u32 {
+fn decodeStream(dec: *Decoder, width: u32, height: u32) ![]u32 {
     const allocator = dec.allocator;
     _ = try dec.decodeImageStream(width, height, true);
 

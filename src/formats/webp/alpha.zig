@@ -6,8 +6,6 @@ const std = @import("std");
 const Image = @import("../../Image.zig");
 const vp8l = @import("vp8l.zig");
 
-pub const Error = Image.ReadError;
-
 pub const Filter = enum(u2) {
     none = 0,
     horizontal = 1,
@@ -16,27 +14,27 @@ pub const Filter = enum(u2) {
 };
 
 /// Decodes the payload of an ALPH chunk into a `width * height` alpha plane.
-pub fn decode(allocator: std.mem.Allocator, data: []const u8, width: u32, height: u32) Error![]u8 {
-    if (data.len < 1) return Error.InvalidData;
+pub fn decode(allocator: std.mem.Allocator, data: []const u8, width: u32, height: u32) ![]u8 {
+    if (data.len < 1) return error.InvalidData;
 
     const method = data[0] & 0x03;
     const filter: Filter = @fromBackingInt(@intCast((data[0] >> 2) & 0x03));
     const pre_processing = (data[0] >> 4) & 0x03;
     const reserved = (data[0] >> 6) & 0x03;
     if (method > 1 or pre_processing > 1 or reserved != 0) {
-        return Error.InvalidData;
+        return error.InvalidData;
     }
 
     const payload = data[1..];
     const plane_size = @as(usize, width) * height;
 
     const plane = if (method == 0) blk: {
-        if (payload.len < plane_size) return Error.InvalidData;
+        if (payload.len < plane_size) return error.InvalidData;
         break :blk try allocator.dupe(u8, payload[0..plane_size]);
     } else try vp8l.decodeAlpha(allocator, payload, width, height);
     errdefer allocator.free(plane);
 
-    if (plane.len != plane_size) return Error.InvalidData;
+    if (plane.len != plane_size) return error.InvalidData;
 
     unfilter(plane, width, height, filter);
     return plane;

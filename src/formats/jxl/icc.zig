@@ -12,23 +12,21 @@ const entropy = @import("entropy.zig");
 
 const BitReader = bit_reader.BitReader;
 
-pub const Error = Image.ReadError;
-
 const MAX_ICC_SIZE = 1 << 28;
 const NUM_ICC_CONTEXTS = 41;
 
 /// Reads the encoded ICC stream from the codestream and decodes it into a
 /// complete ICC profile.
-pub fn readProfile(allocator: std.mem.Allocator, br: *BitReader) Error![]u8 {
+pub fn readProfile(allocator: std.mem.Allocator, br: *BitReader) ![]u8 {
     const encoded = try readEncoded(allocator, br);
     defer allocator.free(encoded);
     return decodeStream(allocator, encoded);
 }
 
 /// Reads the entropy coded bytes of the ICC stream.
-pub fn readEncoded(allocator: std.mem.Allocator, br: *BitReader) Error![]u8 {
+pub fn readEncoded(allocator: std.mem.Allocator, br: *BitReader) ![]u8 {
     const enc_size = try br.readU64();
-    if (enc_size > MAX_ICC_SIZE) return Error.InvalidData;
+    if (enc_size > MAX_ICC_SIZE) return error.InvalidData;
 
     var histograms = try entropy.Histograms.read(allocator, br, NUM_ICC_CONTEXTS);
     defer histograms.deinit();
@@ -42,7 +40,7 @@ pub fn readEncoded(allocator: std.mem.Allocator, br: *BitReader) Error![]u8 {
     var b2: u8 = 0;
     for (encoded, 0..) |*byte, idx| {
         const sym = try reader.read(allocator, br, context(idx, b1, b2));
-        if (sym >= 256) return Error.InvalidData;
+        if (sym >= 256) return error.InvalidData;
         byte.* = @intCast(sym);
         b2 = b1;
         b1 = byte.*;
@@ -52,9 +50,9 @@ pub fn readEncoded(allocator: std.mem.Allocator, br: *BitReader) Error![]u8 {
             var cursor = Cursor{ .data = encoded[0 .. idx + 1] };
             const output_size = try cursor.varint();
             const commands_size = try cursor.varint();
-            if (cursor.pos + commands_size > enc_size) return Error.InvalidData;
-            if (output_size > MAX_ICC_SIZE) return Error.InvalidData;
-            if (output_size + 65536 < enc_size) return Error.InvalidData;
+            if (cursor.pos + commands_size > enc_size) return error.InvalidData;
+            if (output_size > MAX_ICC_SIZE) return error.InvalidData;
+            if (output_size + 65536 < enc_size) return error.InvalidData;
         }
     }
     try reader.finalize();
@@ -93,19 +91,19 @@ const Cursor = struct {
         return b;
     }
 
-    fn varint(self: *Cursor) Error!u64 {
+    fn varint(self: *Cursor) !u64 {
         var value: u64 = 0;
         var shift: u6 = 0;
         while (shift < 63) : (shift += 7) {
-            const b = self.byte() orelse return Error.InvalidData;
+            const b = self.byte() orelse return error.InvalidData;
             value |= @as(u64, b & 0x7f) << shift;
             if (b & 0x80 == 0) break;
         }
         return value;
     }
 
-    fn take(self: *Cursor, n: usize) Error![]const u8 {
-        if (n > self.data.len - self.pos) return Error.InvalidData;
+    fn take(self: *Cursor, n: usize) ![]const u8 {
+        if (n > self.data.len - self.pos) return error.InvalidData;
         const out = self.data[self.pos..][0..n];
         self.pos += n;
         return out;
@@ -130,7 +128,7 @@ fn predictHeader(idx: usize, output_size: u32, header: []const u8) u8 {
     };
 }
 
-fn shuffle(allocator: std.mem.Allocator, bytes: []const u8, width: usize) Error![]u8 {
+fn shuffle(allocator: std.mem.Allocator, bytes: []const u8, width: usize) ![]u8 {
     const out = try allocator.alloc(u8, bytes.len);
     if (width == 2) {
         const height = bytes.len / 2;
@@ -166,7 +164,7 @@ fn shuffle(allocator: std.mem.Allocator, bytes: []const u8, width: usize) Error!
 }
 
 /// Rebuilds the ICC profile from the decoded command stream.
-pub fn decodeStream(allocator: std.mem.Allocator, stream: []const u8) Error![]u8 {
+pub fn decodeStream(allocator: std.mem.Allocator, stream: []const u8) ![]u8 {
     const common_tags = [19][]const u8{
         "rTRC", "rXYZ", "cprt", "wtpt", "bkpt", "rXYZ", "gXYZ", "bXYZ", "kXYZ", "rTRC",
         "gTRC", "bTRC", "kTRC", "chad", "desc", "chrm", "dmnd", "dmdd", "lumi",
@@ -176,8 +174,8 @@ pub fn decodeStream(allocator: std.mem.Allocator, stream: []const u8) Error![]u8
     var head = Cursor{ .data = stream };
     const output_size = try head.varint();
     const commands_size = try head.varint();
-    if (head.pos + commands_size > stream.len) return Error.InvalidData;
-    if (output_size > MAX_ICC_SIZE) return Error.InvalidData;
+    if (head.pos + commands_size > stream.len) return error.InvalidData;
+    if (output_size > MAX_ICC_SIZE) return error.InvalidData;
 
     var commands = Cursor{ .data = stream[head.pos..][0..@intCast(commands_size)] };
     var data = Cursor{ .data = stream[head.pos + @as(usize, @intCast(commands_size)) ..] };
@@ -197,7 +195,7 @@ pub fn decodeStream(allocator: std.mem.Allocator, stream: []const u8) Error![]u8
     const v = try commands.varint();
     if (v > 0) {
         const num_tags = v - 1;
-        if ((output_size - 128) / 12 < num_tags) return Error.InvalidData;
+        if ((output_size - 128) / 12 < num_tags) return error.InvalidData;
         try appendBe32(allocator, &out, @intCast(num_tags));
 
         var prev_tagstart: u32 = @intCast(num_tags * 12 + 128);
@@ -208,7 +206,7 @@ pub fn decodeStream(allocator: std.mem.Allocator, stream: []const u8) Error![]u8
                 0 => break,
                 1 => try data.take(4),
                 2...20 => common_tags[tagcode - 2],
-                else => return Error.InvalidData,
+                else => return error.InvalidData,
             };
             const tagstart: u32 = if (command & 64 == 0) prev_tagstart + prev_tagsize else @intCast(try commands.varint());
             var tagsize: u32 = prev_tagsize;
@@ -219,7 +217,7 @@ pub fn decodeStream(allocator: std.mem.Allocator, stream: []const u8) Error![]u8
             {
                 tagsize = 20;
             }
-            if (@as(u64, tagstart) + tagsize > output_size) return Error.InvalidData;
+            if (@as(u64, tagstart) + tagsize > output_size) return error.InvalidData;
             prev_tagstart = tagstart;
             prev_tagsize = tagsize;
 
@@ -258,16 +256,16 @@ pub fn decodeStream(allocator: std.mem.Allocator, stream: []const u8) Error![]u8
                 try out.appendSlice(allocator, shuffled);
             },
             4 => {
-                const flags = commands.byte() orelse return Error.InvalidData;
+                const flags = commands.byte() orelse return error.InvalidData;
                 const width: usize = (flags & 3) + 1;
                 const order = (flags >> 2) & 3;
-                if (width == 3 or order == 3) return Error.InvalidData;
+                if (width == 3 or order == 3) return error.InvalidData;
                 var stride: usize = width;
                 if (flags & 16 != 0) {
                     stride = @intCast(try commands.varint());
-                    if (stride < width) return Error.InvalidData;
+                    if (stride < width) return error.InvalidData;
                 }
-                if (stride *| 4 >= out.items.len) return Error.InvalidData;
+                if (stride *| 4 >= out.items.len) return error.InvalidData;
 
                 const num: usize = @intCast(try commands.varint());
                 const raw = try data.take(num);
@@ -303,14 +301,14 @@ pub fn decodeStream(allocator: std.mem.Allocator, stream: []const u8) Error![]u8
                 try out.appendSlice(allocator, common_data[command - 16]);
                 try out.appendSlice(allocator, &[_]u8{ 0, 0, 0, 0 });
             },
-            else => return Error.InvalidData,
+            else => return error.InvalidData,
         }
     }
-    if (out.items.len != output_size) return Error.InvalidData;
+    if (out.items.len != output_size) return error.InvalidData;
     return out.toOwnedSlice(allocator);
 }
 
-fn appendBe32(allocator: std.mem.Allocator, out: *std.ArrayList(u8), value: u32) Error!void {
+fn appendBe32(allocator: std.mem.Allocator, out: *std.ArrayList(u8), value: u32) !void {
     var be: [4]u8 = undefined;
     std.mem.writeInt(u32, &be, value, .big);
     try out.appendSlice(allocator, &be);

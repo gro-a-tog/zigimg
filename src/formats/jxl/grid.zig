@@ -7,8 +7,6 @@
 const std = @import("std");
 const Image = @import("../../Image.zig");
 
-pub const Error = Image.ReadError;
-
 pub fn Plane(comptime T: type) type {
     return struct {
         const Self = @This();
@@ -20,14 +18,14 @@ pub fn Plane(comptime T: type) type {
         pub const empty = Self{ .data = &.{}, .width = 0, .height = 0 };
 
         /// Allocates a zero-filled plane.
-        pub fn init(allocator: std.mem.Allocator, width: usize, height: usize) Error!Self {
+        pub fn init(allocator: std.mem.Allocator, width: usize, height: usize) !Self {
             const data = try allocator.alloc(T, width * height);
             @memset(data, 0);
             return .{ .data = data, .width = width, .height = height };
         }
 
         /// Allocates a plane whose every sample the caller will write.
-        pub fn initUndefined(allocator: std.mem.Allocator, width: usize, height: usize) Error!Self {
+        pub fn initUndefined(allocator: std.mem.Allocator, width: usize, height: usize) !Self {
             return .{ .data = try allocator.alloc(T, width * height), .width = width, .height = height };
         }
 
@@ -98,7 +96,7 @@ pub fn View(comptime T: type) type {
         /// Splits into `cols` x `rows` tiles of at most `tile_width` x
         /// `tile_height` samples, in raster order. Tiles outside the view are
         /// empty.
-        pub fn tiles(self: Self, allocator: std.mem.Allocator, tile_width: usize, tile_height: usize, cols: usize, rows: usize) Error![]Self {
+        pub fn tiles(self: Self, allocator: std.mem.Allocator, tile_width: usize, tile_height: usize, cols: usize, rows: usize) ![]Self {
             const out = try allocator.alloc(Self, cols * rows);
             for (0..rows) |ty| {
                 for (0..cols) |tx| {

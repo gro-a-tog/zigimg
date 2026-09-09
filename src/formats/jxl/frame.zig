@@ -11,8 +11,6 @@ const headers = @import("headers.zig");
 const BitReader = bit_reader.BitReader;
 const U32 = bit_reader.U32;
 
-pub const Error = Image.ReadError;
-
 pub const MAX_PASSES = 11;
 pub const MAX_DOWNSAMPLING_PASSES = 4;
 const MAX_TOC_ENTRIES = 65536;
@@ -70,9 +68,9 @@ pub const BlendingInfo = struct {
     clamp: bool = false,
     source: u32 = 0,
 
-    fn read(br: *BitReader, have_extra: bool, resets_canvas_mode: ?BlendMode, crop: CropInfo, size: headers.SizeHeader) Error!BlendingInfo {
+    fn read(br: *BitReader, have_extra: bool, resets_canvas_mode: ?BlendMode, crop: CropInfo, size: headers.SizeHeader) !BlendingInfo {
         const mode_value = try br.readU32(.{ U32.constant(0), U32.constant(1), U32.constant(2), U32.bitsOffset(3, 2) });
-        const mode = std.enums.fromInt(BlendMode, mode_value) orelse return Error.InvalidData;
+        const mode = std.enums.fromInt(BlendMode, mode_value) orelse return error.InvalidData;
         var info = BlendingInfo{ .mode = mode };
         if (have_extra and mode.usesAlpha()) {
             info.alpha_channel = try br.readU32(.{ U32.constant(0), U32.constant(1), U32.constant(2), U32.bitsOffset(3, 3) });
@@ -113,16 +111,16 @@ pub const Passes = struct {
     downsample: [MAX_DOWNSAMPLING_PASSES]u32 = @splat(1),
     last_pass: [MAX_DOWNSAMPLING_PASSES]u32 = @splat(0),
 
-    fn read(br: *BitReader) Error!Passes {
+    fn read(br: *BitReader) !Passes {
         var passes = Passes{ .num_passes = try br.readU32(.{ U32.constant(1), U32.constant(2), U32.constant(3), U32.bitsOffset(4, 3) }) };
         if (passes.num_passes != 1) {
             passes.num_ds = try br.readU32(.{ U32.constant(0), U32.constant(1), U32.constant(2), U32.bitsOffset(3, 1) });
-            if (passes.num_ds >= passes.num_passes) return Error.InvalidData;
+            if (passes.num_ds >= passes.num_passes) return error.InvalidData;
             for (passes.shift[0 .. passes.num_passes - 1]) |*s| s.* = try br.readBits(2);
             for (passes.downsample[0..passes.num_ds]) |*d| d.* = try br.readU32(.{ U32.constant(1), U32.constant(2), U32.constant(4), U32.constant(8) });
             for (passes.last_pass[0..passes.num_ds]) |*l| {
                 l.* = try br.readU32(.{ U32.constant(0), U32.constant(1), U32.constant(2), U32.bitsOffset(0, 3) });
-                if (l.* >= passes.num_passes) return Error.InvalidData;
+                if (l.* >= passes.num_passes) return error.InvalidData;
             }
         }
         return passes;
@@ -133,13 +131,13 @@ pub const Gabor = struct {
     enabled: bool = true,
     weights: [3][2]f32 = @splat(.{ 0.115169525, 0.061248592 }),
 
-    fn read(br: *BitReader) Error!Gabor {
+    fn read(br: *BitReader) !Gabor {
         if (!try br.readBool()) return .{ .enabled = false };
         if (!try br.readBool()) return .{};
         var gabor = Gabor{};
         for (&gabor.weights) |*channel| {
             for (channel) |*weight| weight.* = try br.readF16();
-            if (@abs(1.0 + (channel[0] + channel[1]) * 4.0) < std.math.floatEps(f32)) return Error.InvalidData;
+            if (@abs(1.0 + (channel[0] + channel[1]) * 4.0) < std.math.floatEps(f32)) return error.InvalidData;
         }
         return gabor;
     }
@@ -164,7 +162,7 @@ pub const Epf = struct {
         return self.iters > 0;
     }
 
-    fn read(br: *BitReader, encoding: Encoding) Error!Epf {
+    fn read(br: *BitReader, encoding: Encoding) !Epf {
         var epf = Epf{ .iters = try br.readBits(2) };
         if (epf.iters == 0) return epf;
 
@@ -191,7 +189,7 @@ pub const RestorationFilter = struct {
     gab: Gabor = .{},
     epf: Epf = .{},
 
-    fn read(br: *BitReader, encoding: Encoding) Error!RestorationFilter {
+    fn read(br: *BitReader, encoding: Encoding) !RestorationFilter {
         if (try br.readBool()) return .{};
         const filter = RestorationFilter{
             .gab = try Gabor.read(br),
@@ -237,7 +235,7 @@ pub const FrameHeader = struct {
     restoration_filter: RestorationFilter = .{},
     bit_depth: headers.BitDepth,
 
-    pub fn read(allocator: std.mem.Allocator, br: *BitReader, image: *const headers.ImageHeader, max_pixels: u64) Error!FrameHeader {
+    pub fn read(allocator: std.mem.Allocator, br: *BitReader, image: *const headers.ImageHeader, max_pixels: u64) !FrameHeader {
         const metadata = &image.metadata;
         const num_extra = metadata.extra_channels.len;
         var header = FrameHeader{ .width = image.size.width, .height = image.size.height, .bit_depth = metadata.bit_depth };
@@ -284,9 +282,9 @@ pub const FrameHeader = struct {
             header.width = try br.readU32(spec);
             header.height = try br.readU32(spec);
         }
-        if (header.width == 0 or header.height == 0) return Error.InvalidData;
-        if (header.width > MAX_FRAME_DIMENSION or header.height > MAX_FRAME_DIMENSION) return Error.InvalidData;
-        if (@as(u64, header.width) * header.height > max_pixels) return Error.InvalidData;
+        if (header.width == 0 or header.height == 0) return error.InvalidData;
+        if (header.width > MAX_FRAME_DIMENSION or header.height > MAX_FRAME_DIMENSION) return error.InvalidData;
+        if (@as(u64, header.width) * header.height > max_pixels) return error.InvalidData;
 
         const crop = CropInfo{ .have_crop = header.have_crop, .x0 = header.x0, .y0 = header.y0, .width = header.width, .height = header.height };
         const normal = header.frame_type.isNormal();
@@ -322,21 +320,21 @@ pub const FrameHeader = struct {
         const color_shift = @ctz(header.upsampling);
         for (header.ec_upsampling, metadata.extra_channels) |ec_upsampling, info| {
             const ec_shift = @ctz(ec_upsampling);
-            if (ec_shift + info.dim_shift < color_shift) return Error.InvalidData;
-            if (ec_shift + info.dim_shift > 6) return Error.InvalidData;
-            if (ec_shift + info.dim_shift - color_shift > 7 + header.group_size_shift) return Error.InvalidData;
+            if (ec_shift + info.dim_shift < color_shift) return error.InvalidData;
+            if (ec_shift + info.dim_shift > 6) return error.InvalidData;
+            if (ec_shift + info.dim_shift - color_shift > 7 + header.group_size_shift) return error.InvalidData;
         }
         for (header.ec_blending_info) |info| {
             if (info.mode.usesAlpha() and (info.alpha_channel >= num_extra or !metadata.extra_channels[info.alpha_channel].isAlpha())) {
-                return Error.InvalidData;
+                return error.InvalidData;
             }
         }
         if (num_extra > 0 and header.blending_info.mode.usesAlpha() and
             (header.blending_info.alpha_channel >= num_extra or !metadata.extra_channels[header.blending_info.alpha_channel].isAlpha()))
         {
-            return Error.InvalidData;
+            return error.InvalidData;
         }
-        if (header.flags.use_lf_frame and header.lf_level >= 4) return Error.InvalidData;
+        if (header.flags.use_lf_frame and header.lf_level >= 4) return error.InvalidData;
         return header;
     }
 
@@ -460,7 +458,7 @@ fn divCeil(a: u32, b: u32) u32 {
     return (a + b - 1) / b;
 }
 
-fn readName(allocator: std.mem.Allocator, br: *BitReader) Error![]const u8 {
+fn readName(allocator: std.mem.Allocator, br: *BitReader) ![]const u8 {
     const len = try br.readU32(.{ U32.constant(0), U32.bitsOffset(0, 4), U32.bitsOffset(16, 5), U32.bitsOffset(48, 10) });
     const name = try allocator.alloc(u8, len);
     errdefer allocator.free(name);
@@ -494,12 +492,12 @@ pub const Toc = struct {
     sizes: []u32,
     total_size: usize,
 
-    fn read(allocator: std.mem.Allocator, br: *BitReader, header: *const FrameHeader) Error!Toc {
+    fn read(allocator: std.mem.Allocator, br: *BitReader, header: *const FrameHeader) !Toc {
         const num_groups = header.numGroups();
         const num_lf_groups = header.numLfGroups();
         const num_passes = header.passes.num_passes;
         const entry_count: u32 = if (num_groups == 1 and num_passes == 1) 1 else 1 + num_lf_groups + 1 + num_groups * num_passes;
-        if (entry_count > MAX_TOC_ENTRIES) return Error.InvalidData;
+        if (entry_count > MAX_TOC_ENTRIES) return error.InvalidData;
 
         var permutation: ?[]u32 = null;
         defer if (permutation) |p| allocator.free(p);
@@ -576,7 +574,7 @@ pub const Frame = struct {
 
     /// Reads the header and TOC at the current (bit) position of `br`, which
     /// must read the codestream, and slices the section bytes.
-    pub fn read(allocator: std.mem.Allocator, br: *BitReader, image: *const headers.ImageHeader, max_pixels: u64) Error!Frame {
+    pub fn read(allocator: std.mem.Allocator, br: *BitReader, image: *const headers.ImageHeader, max_pixels: u64) !Frame {
         try br.zeroPadToByte();
         const start = br.bytePosition();
         var header = try FrameHeader.read(allocator, br, image, max_pixels);
@@ -586,7 +584,7 @@ pub const Frame = struct {
 
         const data_start = br.bytePosition();
         const remaining = br.data[data_start..];
-        if (toc.total_size > remaining.len) return Error.EndOfStream;
+        if (toc.total_size > remaining.len) return error.EndOfStream;
         // Advance the reader past the frame.
         try br.skipBits(toc.total_size * 8);
         return .{
@@ -624,14 +622,14 @@ pub const LfChannelDequant = struct {
     m_y_lf: f32 = 1.0 / 4.0,
     m_b_lf: f32 = 1.0 / 2.0,
 
-    pub fn read(br: *BitReader) Error!LfChannelDequant {
+    pub fn read(br: *BitReader) !LfChannelDequant {
         if (try br.readBool()) return .{};
         const dequant = LfChannelDequant{
             .m_x_lf = try br.readF16(),
             .m_y_lf = try br.readF16(),
             .m_b_lf = try br.readF16(),
         };
-        if (dequant.m_x_lf / 128.0 < 1e-8 or dequant.m_y_lf / 128.0 < 1e-8 or dequant.m_b_lf / 128.0 < 1e-8) return Error.InvalidData;
+        if (dequant.m_x_lf / 128.0 < 1e-8 or dequant.m_y_lf / 128.0 < 1e-8 or dequant.m_b_lf / 128.0 < 1e-8) return error.InvalidData;
         return dequant;
     }
 };
@@ -644,7 +642,7 @@ pub const FrameFeatures = struct {
     splines: ?features.Splines = null,
     noise: ?features.NoiseParams = null,
 
-    fn read(allocator: std.mem.Allocator, br: *BitReader, header: *const FrameHeader, image: *const headers.ImageHeader) Error!FrameFeatures {
+    fn read(allocator: std.mem.Allocator, br: *BitReader, header: *const FrameHeader, image: *const headers.ImageHeader) !FrameFeatures {
         var result = FrameFeatures{};
         errdefer result.deinit(allocator);
         if (header.flags.patches) result.patches = try features.Patches.read(allocator, br, image, header.width, header.height);
@@ -679,7 +677,7 @@ pub const ModularFrame = struct {
 
 /// Reads the global MA tree and Modular image header of the LfGlobal section
 /// and decodes the globally coded channels.
-fn readGlobalModular(allocator: std.mem.Allocator, br: *BitReader, header: *const FrameHeader, image: *const headers.ImageHeader) Error!ModularFrame {
+fn readGlobalModular(allocator: std.mem.Allocator, br: *BitReader, header: *const FrameHeader, image: *const headers.ImageHeader) !ModularFrame {
     const metadata = &image.metadata;
     var global_tree: ?*modular.MaTree = null;
     errdefer if (global_tree) |tree| {
@@ -700,7 +698,7 @@ fn readGlobalModular(allocator: std.mem.Allocator, br: *BitReader, header: *cons
     var channels: std.ArrayList(modular.ChannelParams) = .empty;
     defer channels.deinit(allocator);
     if (header.encoding == .modular) {
-        if (header.do_ycbcr) return Error.Unsupported;
+        if (header.do_ycbcr) return error.Unsupported;
         for (0..header.encoded_color_channels) |_| {
             try channels.append(allocator, .{ .width = color_width, .height = color_height });
         }
@@ -740,13 +738,13 @@ const ModularGroupTask = struct {
     num_lf_groups: u32,
     num_groups: u32,
 
-    fn lfGroup(t: ModularGroupTask, idx: usize) Error!void {
+    fn lfGroup(t: ModularGroupTask, idx: usize) !void {
         var storage: BitReader = undefined;
         const br = sectionReader(t.frame, t.single_reader, &storage, .{ .lf_group = @intCast(idx) });
         try t.groups.lf_groups[idx].decodeGroup(t.allocator, br, t.global_tree, @intCast(1 + t.num_lf_groups + idx));
     }
 
-    fn passGroup(t: ModularGroupTask, i: usize) Error!void {
+    fn passGroup(t: ModularGroupTask, i: usize) !void {
         const pass_idx = i / t.num_groups;
         const group_idx = i % t.num_groups;
         var storage: BitReader = undefined;
@@ -757,9 +755,9 @@ const ModularGroupTask = struct {
 };
 
 /// Decodes every section of a Modular frame.
-pub fn decodeModular(self: *const Frame, allocator: std.mem.Allocator, image: *const headers.ImageHeader, par: parallel.Parallel) Error!ModularFrame {
+pub fn decodeModular(self: *const Frame, allocator: std.mem.Allocator, image: *const headers.ImageHeader, par: parallel.Parallel) !ModularFrame {
     const header = &self.header;
-    if (header.encoding != .modular) return Error.Unsupported;
+    if (header.encoding != .modular) return error.Unsupported;
 
     const single = self.toc.isSingleSection();
     var all_reader = BitReader.init(if (single) self.section(.all) else &.{});
@@ -874,7 +872,7 @@ const LfGroupTask = struct {
     use_lf_frame: bool,
     has_extra: bool,
 
-    fn run(t: LfGroupTask, idx: usize) Error!void {
+    fn run(t: LfGroupTask, idx: usize) !void {
         const header = &t.frame.header;
         const metadata = &t.image.metadata;
         const num_lf_groups = header.numLfGroups();
@@ -927,7 +925,7 @@ const LfPhaseTask = struct {
     num_groups: u32,
     num_passes: u32,
 
-    fn run(t: LfPhaseTask, i: usize) Error!void {
+    fn run(t: LfPhaseTask, i: usize) !void {
         if (i < t.lf.lf_groups.len) return t.lf.run(i);
         const slot = t.hf_global.?;
         const header = &t.lf.frame.header;
@@ -958,7 +956,7 @@ const GroupTask = struct {
     /// Per task, scratch for the transforms of the frame's largest varblock.
     scratch: [][]f32,
 
-    fn run(t: GroupTask, task: usize, group_idx: usize) Error!void {
+    fn run(t: GroupTask, task: usize, group_idx: usize) !void {
         const header = &t.frame.header;
         const metadata = &t.image.metadata;
         const jpeg_upsampling = header.jpeg_upsampling;
@@ -1058,12 +1056,12 @@ fn roundedBlockSize(header: *const FrameHeader) [2]usize {
 
 /// Decodes every section of a VarDCT frame. `lf_frame` holds the X, Y and B
 /// samples of the stored LF frame when the frame header asks for one.
-pub fn decodeVarDct(self: *const Frame, allocator: std.mem.Allocator, image: *const headers.ImageHeader, lf_frame: ?[3]grid.View(f32), par: parallel.Parallel) Error!VarDctFrame {
+pub fn decodeVarDct(self: *const Frame, allocator: std.mem.Allocator, image: *const headers.ImageHeader, lf_frame: ?[3]grid.View(f32), par: parallel.Parallel) !VarDctFrame {
     const header = &self.header;
     const metadata = &image.metadata;
-    if (header.encoding != .vardct) return Error.Unsupported;
+    if (header.encoding != .vardct) return error.Unsupported;
     const use_lf_frame = header.flags.use_lf_frame;
-    if (use_lf_frame and lf_frame == null) return Error.InvalidData;
+    if (use_lf_frame and lf_frame == null) return error.InvalidData;
 
     const single = self.toc.isSingleSection();
     var all_reader = BitReader.init(if (single) self.section(.all) else &.{});
@@ -1169,7 +1167,7 @@ pub fn decodeVarDct(self: *const Frame, allocator: std.mem.Allocator, image: *co
         // The LF image comes from the stored LF frame.
         for (0..3) |c| {
             const src = lf_frame.?[c];
-            if (src.width < block_dims[c][0] or src.height < block_dims[c][1]) return Error.InvalidData;
+            if (src.width < block_dims[c][0] or src.height < block_dims[c][1]) return error.InvalidData;
             for (0..block_dims[c][1]) |y| @memcpy(lf_xyb[c].row(y), src.row(y)[0..block_dims[c][0]]);
         }
     } else if (!subsampled) {

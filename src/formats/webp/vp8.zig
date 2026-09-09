@@ -12,8 +12,6 @@ const color = @import("../../color.zig");
 const Image = @import("../../Image.zig");
 const tables = @import("vp8_tables.zig");
 
-pub const Error = Image.ReadError;
-
 const NUM_TYPES = tables.NUM_TYPES;
 const NUM_BANDS = tables.NUM_BANDS;
 const NUM_CTX = tables.NUM_CTX;
@@ -273,20 +271,20 @@ pub const Info = struct {
 
 /// Parses the frame header to get the picture dimensions, validating the frame
 /// as libwebp's VP8GetInfo() does.
-pub fn getInfo(data: []const u8) Error!Info {
-    if (data.len < 10) return Error.InvalidData;
-    if (!checkSignature(data[3..])) return Error.InvalidData;
+pub fn getInfo(data: []const u8) !Info {
+    if (data.len < 10) return error.InvalidData;
+    if (!checkSignature(data[3..])) return error.InvalidData;
 
     const bits = @as(u32, data[0]) | (@as(u32, data[1]) << 8) | (@as(u32, data[2]) << 16);
     const key_frame = (bits & 1) == 0;
     const w = (@as(u32, data[7]) << 8 | data[6]) & 0x3fff;
     const h = (@as(u32, data[9]) << 8 | data[8]) & 0x3fff;
 
-    if (!key_frame) return Error.Unsupported; // Not a keyframe.
-    if (((bits >> 1) & 7) > 3) return Error.InvalidData; // unknown profile
-    if ((bits >> 4) & 1 == 0) return Error.Unsupported; // first frame is invisible!
-    if ((bits >> 5) >= data.len) return Error.InvalidData; // inconsistent partition length
-    if (w == 0 or h == 0) return Error.InvalidData;
+    if (!key_frame) return error.Unsupported; // Not a keyframe.
+    if (((bits >> 1) & 7) > 3) return error.InvalidData; // unknown profile
+    if ((bits >> 4) & 1 == 0) return error.Unsupported; // first frame is invisible!
+    if ((bits >> 5) >= data.len) return error.InvalidData; // inconsistent partition length
+    if (w == 0 or h == 0) return error.InvalidData;
 
     return .{ .width = w, .height = h };
 }
@@ -362,7 +360,7 @@ const Decoder = struct {
     }
 
     // Paragraph 9.3
-    fn parseSegmentHeader(self: *Decoder) Error!void {
+    fn parseSegmentHeader(self: *Decoder) !void {
         const br = &self.br;
         const hdr = &self.segment_hdr;
         const proba = &self.proba;
@@ -386,11 +384,11 @@ const Decoder = struct {
         } else {
             hdr.update_map = false;
         }
-        if (br.eof) return Error.InvalidData;
+        if (br.eof) return error.InvalidData;
     }
 
     // Paragraph 9.4
-    fn parseFilterHeader(self: *Decoder) Error!void {
+    fn parseFilterHeader(self: *Decoder) !void {
         const br = &self.br;
         const hdr = &self.filter_hdr;
         hdr.simple = br.getBit(0x80);
@@ -412,17 +410,17 @@ const Decoder = struct {
             }
         }
         self.filter_type = if (hdr.level == 0) 0 else if (hdr.simple) 1 else 2;
-        if (br.eof) return Error.InvalidData;
+        if (br.eof) return error.InvalidData;
     }
 
     // Paragraph 9.5
-    fn parsePartitions(self: *Decoder, buf: []const u8) Error!void {
+    fn parsePartitions(self: *Decoder, buf: []const u8) !void {
         const br = &self.br;
         self.num_parts_minus_one = (@as(u32, 1) << @intCast(br.getValue(2))) - 1;
         const last_part = self.num_parts_minus_one;
         if (buf.len < 3 * last_part) {
             // we can't even read the sizes with sz[]! That's a failure.
-            return Error.InvalidData;
+            return error.InvalidData;
         }
         var part_start: usize = last_part * 3;
         var size_left: usize = buf.len - part_start;
@@ -436,7 +434,7 @@ const Decoder = struct {
             sz += 3;
         }
         self.parts[last_part] = BitReader.init(buf[part_start..]);
-        if (part_start >= buf.len) return Error.InvalidData; // not enough data
+        if (part_start >= buf.len) return error.InvalidData; // not enough data
     }
 
     // Paragraph 9.6
@@ -503,8 +501,8 @@ const Decoder = struct {
     }
 
     /// Parses the frame headers (paragraphs 9.1 to 9.11 of RFC 6386).
-    fn getHeaders(self: *Decoder, data: []const u8) Error!void {
-        if (data.len < 4) return Error.InvalidData; // Truncated header.
+    fn getHeaders(self: *Decoder, data: []const u8) !void {
+        if (data.len < 4) return error.InvalidData; // Truncated header.
 
         // Paragraph 9.1
         const bits = @as(u32, data[0]) | (@as(u32, data[1]) << 8) | (@as(u32, data[2]) << 16);
@@ -512,20 +510,20 @@ const Decoder = struct {
         const profile = (bits >> 1) & 7;
         const show = (bits >> 4) & 1;
         const partition_length = bits >> 5;
-        if (profile > 3) return Error.InvalidData; // Incorrect keyframe parameters.
-        if (show == 0) return Error.Unsupported; // Frame not displayable.
-        if (!key_frame) return Error.Unsupported; // Not a key frame.
+        if (profile > 3) return error.InvalidData; // Incorrect keyframe parameters.
+        if (show == 0) return error.Unsupported; // Frame not displayable.
+        if (!key_frame) return error.Unsupported; // Not a key frame.
 
         var buf = data[3..];
 
         // Paragraph 9.2
-        if (buf.len < 7) return Error.InvalidData; // cannot parse picture header
-        if (!checkSignature(buf)) return Error.InvalidData; // Bad code word
+        if (buf.len < 7) return error.InvalidData; // cannot parse picture header
+        if (!checkSignature(buf)) return error.InvalidData; // Bad code word
         self.width = (@as(u32, buf[4]) << 8 | buf[3]) & 0x3fff;
         self.height = (@as(u32, buf[6]) << 8 | buf[5]) & 0x3fff;
         // Note: the scaling bits (buf[4] >> 6, buf[6] >> 6) are ignored, as in libwebp.
         buf = buf[7..];
-        if (self.width == 0 or self.height == 0) return Error.InvalidData;
+        if (self.width == 0 or self.height == 0) return error.InvalidData;
 
         self.mb_w = (self.width + 15) >> 4;
         self.mb_h = (self.height + 15) >> 4;
@@ -535,7 +533,7 @@ const Decoder = struct {
 
         // Check if we have all the partition #0 available, and initialize `br`
         // to read this partition (and this partition only).
-        if (partition_length > buf.len) return Error.InvalidData; // bad partition length
+        if (partition_length > buf.len) return error.InvalidData; // bad partition length
         self.br = BitReader.init(buf[0..partition_length]);
         buf = buf[partition_length..];
 
@@ -794,7 +792,7 @@ const Decoder = struct {
         }
     }
 
-    fn allocateMemory(self: *Decoder) Error!void {
+    fn allocateMemory(self: *Decoder) !void {
         const allocator = self.allocator;
         const mb_w = self.mb_w;
         const mb_h = self.mb_h;
@@ -1006,7 +1004,7 @@ const Decoder = struct {
     //--------------------------------------------------------------------------
     // Main loop
 
-    fn parseFrame(self: *Decoder) Error!void {
+    fn parseFrame(self: *Decoder) !void {
         self.mb_y = 0;
         while (self.mb_y < self.mb_h) : (self.mb_y += 1) {
             // Parse bitstream for this row.
@@ -1015,8 +1013,8 @@ const Decoder = struct {
             self.mb_x = 0;
             while (self.mb_x < self.mb_w) : (self.mb_x += 1) {
                 self.parseIntraMode();
-                if (self.br.eof) return Error.InvalidData; // Premature end-of-partition0 encountered.
-                if (!self.decodeMB(token_br)) return Error.InvalidData; // Premature end-of-file encountered.
+                if (self.br.eof) return error.InvalidData; // Premature end-of-partition0 encountered.
+                if (!self.decodeMB(token_br)) return error.InvalidData; // Premature end-of-file encountered.
                 if (debug_trace) {
                     const b = &self.block;
                     std.debug.print("mb {d},{d}: seg={d} skip={} i4x4={} modes={any} uv={d} nzy={x} nzuv={x}\n", .{ self.mb_x, self.mb_y, b.segment, b.skip, b.is_i4x4, b.imodes, b.uvmode, b.non_zero_y, b.non_zero_uv });
@@ -2007,11 +2005,11 @@ pub var default_options: Options = .{};
 /// Debug aid: print the parsed information of every macroblock to stderr.
 pub var debug_trace: bool = false;
 
-pub fn decode(allocator: std.mem.Allocator, data: []const u8, alpha_plane: ?[]const u8, force_rgba: bool) Error!Decoded {
+pub fn decode(allocator: std.mem.Allocator, data: []const u8, alpha_plane: ?[]const u8, force_rgba: bool) !Decoded {
     return decodeWithOptions(allocator, data, alpha_plane, force_rgba, default_options);
 }
 
-pub fn decodeWithOptions(allocator: std.mem.Allocator, data: []const u8, alpha_plane: ?[]const u8, force_rgba: bool, options: Options) Error!Decoded {
+pub fn decodeWithOptions(allocator: std.mem.Allocator, data: []const u8, alpha_plane: ?[]const u8, force_rgba: bool, options: Options) !Decoded {
     var dec = Decoder{ .allocator = allocator, .br = undefined };
     defer dec.deinit();
 
@@ -2022,7 +2020,7 @@ pub fn decodeWithOptions(allocator: std.mem.Allocator, data: []const u8, alpha_p
 
     const num_pixels = @as(usize, dec.width) * dec.height;
     if (alpha_plane) |plane| {
-        if (plane.len != num_pixels) return Error.InvalidData;
+        if (plane.len != num_pixels) return error.InvalidData;
     }
 
     if (alpha_plane != null or force_rgba) {

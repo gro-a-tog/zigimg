@@ -5,8 +5,6 @@ const std = @import("std");
 const builtin = @import("builtin");
 const Image = @import("../../Image.zig");
 
-pub const Error = Image.ReadError;
-
 /// Where and how wide to run parallel work. Without an `io` everything runs
 /// on the calling thread.
 pub const Parallel = struct {
@@ -29,10 +27,10 @@ pub const Parallel = struct {
     /// Calls `func(context, index)` for every index below `count`. The calls
     /// are spread over up to `max_tasks` tasks that pull indices from a
     /// shared counter; the first error stops the fan-out and is returned once
-    /// every task has finished.
-    pub fn forEach(self: Parallel, count: usize, context: anytype, comptime func: fn (@TypeOf(context), usize) Error!void) Error!void {
+    /// every task has finished. `func` returns `void` or an error union of it.
+    pub fn forEach(self: Parallel, count: usize, context: anytype, comptime func: anytype) Result(func) {
         const Untasked = struct {
-            fn run(ctx: @TypeOf(context), _: usize, i: usize) Error!void {
+            fn run(ctx: @TypeOf(context), _: usize, i: usize) Result(func) {
                 return func(ctx, i);
             }
         };
@@ -43,9 +41,12 @@ pub const Parallel = struct {
     /// `max_tasks`) as the second argument. A task makes its calls one after
     /// the other, so working memory kept per task is reused without
     /// contention.
-    pub fn forEachTask(self: Parallel, count: usize, context: anytype, comptime func: fn (@TypeOf(context), usize, usize) Error!void) Error!void {
+    pub fn forEachTask(self: Parallel, count: usize, context: anytype, comptime func: anytype) Result(func) {
+        const Ret = Result(func);
         if (!self.enabled() or count <= 1) {
-            for (0..count) |i| try func(context, 0, i);
+            for (0..count) |i| {
+                if (Ret == void) func(context, 0, i) else try func(context, 0, i);
+            }
             return;
         }
         const Context = @TypeOf(context);
@@ -60,10 +61,16 @@ pub const Parallel = struct {
                 while (shared.failure.load(.acquire) == 0) {
                     const i = shared.next.fetchAdd(1, .monotonic);
                     if (i >= shared.count) return;
-                    func(shared.context, task, i) catch |err| {
-                        _ = shared.failure.cmpxchgStrong(0, @intFromError(err), .acq_rel, .acquire);
-                        return;
-                    };
+                    if (Ret == void) {
+                        func(shared.context, task, i);
+                    } else if (comptime !canFail(Ret)) {
+                        func(shared.context, task, i) catch unreachable;
+                    } else {
+                        func(shared.context, task, i) catch |err| {
+                            _ = shared.failure.cmpxchgStrong(0, @intFromError(err), .acq_rel, .acquire);
+                            return;
+                        };
+                    }
                 }
             }
         };
@@ -73,15 +80,17 @@ pub const Parallel = struct {
         for (0..@min(self.max_tasks, count)) |task| group.async(io, Shared.worker, .{ &shared, task });
         // A cancelation still lets every task run to completion.
         group.await(io) catch {};
-        const failure = shared.failure.load(.acquire);
-        if (failure != 0) return @errorCast(@errorFromInt(failure));
+        if (comptime canFail(Ret)) {
+            const failure = shared.failure.load(.acquire);
+            if (failure != 0) return @errorCast(@errorFromInt(failure));
+        }
     }
 
     /// Splits `len` rows into strips of about `strip` rows and calls
     /// `func(context, start, end)` for each.
-    pub fn forStrips(self: Parallel, len: usize, strip: usize, context: anytype, comptime func: fn (@TypeOf(context), usize, usize) Error!void) Error!void {
+    pub fn forStrips(self: Parallel, len: usize, strip: usize, context: anytype, comptime func: anytype) Result(func) {
         const Untasked = struct {
-            fn run(ctx: @TypeOf(context), _: usize, start: usize, end: usize) Error!void {
+            fn run(ctx: @TypeOf(context), _: usize, start: usize, end: usize) Result(func) {
                 return func(ctx, start, end);
             }
         };
@@ -89,14 +98,14 @@ pub const Parallel = struct {
     }
 
     /// `forStrips` with the task index, as `forEachTask`.
-    pub fn forStripsTask(self: Parallel, len: usize, strip: usize, context: anytype, comptime func: fn (@TypeOf(context), usize, usize, usize) Error!void) Error!void {
+    pub fn forStripsTask(self: Parallel, len: usize, strip: usize, context: anytype, comptime func: anytype) Result(func) {
         const Context = @TypeOf(context);
         const Strips = struct {
             context: Context,
             len: usize,
             strip: usize,
 
-            fn run(strips: @This(), task: usize, i: usize) Error!void {
+            fn run(strips: @This(), task: usize, i: usize) Result(func) {
                 const start = i * strips.strip;
                 return func(strips.context, task, start, @min(start + strips.strip, strips.len));
             }
@@ -106,13 +115,31 @@ pub const Parallel = struct {
     }
 };
 
+/// Whether a callback returning `Ret` has any error to report.
+fn canFail(comptime Ret: type) bool {
+    if (Ret == void) return false;
+    const members = @typeInfo(@typeInfo(Ret).error_union.error_set).error_set.error_names orelse return true;
+    return members.len > 0;
+}
+
+/// What a fan-out returns: the callback's `void` or error union of `void`.
+fn Result(comptime func: anytype) type {
+    const ret = @typeInfo(@TypeOf(func)).@"fn".return_type.?;
+    switch (@typeInfo(ret)) {
+        .void => return void,
+        .error_union => |eu| if (eu.payload == void) return ret,
+        else => {},
+    }
+    @compileError("fan-out callbacks return void or an error union of void, not " ++ @typeName(ret));
+}
+
 /// Fresh pages of large buffers are faulted in on first touch, and the
 /// kernel serializes much of that between threads. When decoding
 /// concurrently on Linux, the buffers are populated up front instead, in
 /// chunks spread over the tasks; where transparent huge pages are enabled
 /// they are requested too, which cuts the faults 512-fold. Elsewhere this
 /// does nothing.
-pub fn prefault(par: Parallel, buffers: []const []u8) Error!void {
+pub fn prefault(par: Parallel, buffers: []const []u8) !void {
     if (builtin.os.tag != .linux or !par.enabled()) return;
     const page = std.heap.page_size_min;
     var chunks: std.ArrayList([]u8) = .empty;
@@ -127,10 +154,10 @@ pub fn prefault(par: Parallel, buffers: []const []u8) Error!void {
             try chunks.append(std.heap.page_allocator, buffer[start..@min(start + chunk_len, buffer.len)]);
         }
     }
-    try par.forEach(chunks.items.len, chunks.items, populate);
+    par.forEach(chunks.items.len, chunks.items, populate);
 }
 
-fn populate(chunks: []const []u8, i: usize) Error!void {
+fn populate(chunks: []const []u8, i: usize) void {
     const chunk = chunks[i];
     const page = std.heap.page_size_min;
     const start = std.mem.alignBackward(usize, @intFromPtr(chunk.ptr), page);
@@ -142,24 +169,24 @@ fn populate(chunks: []const []u8, i: usize) Error!void {
 test "forEach runs every index and reports the first error" {
     const Counter = struct {
         hits: []u8,
-        fn mark(hits: []u8, i: usize) Error!void {
+        fn mark(hits: []u8, i: usize) !void {
             hits[i] += 1;
-            return if (i == 3) Error.InvalidData else {};
+            return if (i == 3) error.InvalidData else {};
         }
     };
     var hits: [8]u8 = @splat(0);
     const serial = Parallel.serial;
-    try std.testing.expectError(Error.InvalidData, serial.forEach(8, @as([]u8, &hits), Counter.mark));
+    try std.testing.expectError(error.InvalidData, serial.forEach(8, @as([]u8, &hits), Counter.mark));
 
     var threaded = std.Io.Threaded.init(std.testing.allocator, .{ .async_limit = .limited(3) });
     defer threaded.deinit();
     const par = Parallel{ .io = threaded.io(), .max_tasks = 3 };
     hits = @splat(0);
-    try std.testing.expectError(Error.InvalidData, par.forEach(8, @as([]u8, &hits), Counter.mark));
+    try std.testing.expectError(error.InvalidData, par.forEach(8, @as([]u8, &hits), Counter.mark));
     try std.testing.expectEqual(@as(u8, 1), hits[3]);
 
     const Sum = struct {
-        fn add(total: *std.atomic.Value(usize), i: usize) Error!void {
+        fn add(total: *std.atomic.Value(usize), i: usize) !void {
             _ = total.fetchAdd(i, .monotonic);
         }
     };
@@ -168,7 +195,7 @@ test "forEach runs every index and reports the first error" {
     try std.testing.expectEqual(@as(usize, 4950), total.load(.acquire));
 
     const Rows = struct {
-        fn fill(rows: []u8, start: usize, end: usize) Error!void {
+        fn fill(rows: []u8, start: usize, end: usize) !void {
             for (rows[start..end]) |*r| r.* += 1;
         }
     };

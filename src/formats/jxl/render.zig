@@ -15,8 +15,6 @@ const headers = @import("headers.zig");
 const parallel = @import("parallel.zig");
 const vardct = @import("vardct.zig");
 
-pub const Error = Image.ReadError;
-
 const Plane = grid.Plane(i32);
 pub const FloatPlane = grid.Plane(f32);
 const FloatGrid = grid.View(f32);
@@ -92,7 +90,7 @@ pub const RenderedFrame = struct {
         self.* = undefined;
     }
 
-    pub fn clone(self: *const RenderedFrame, allocator: std.mem.Allocator) Error!RenderedFrame {
+    pub fn clone(self: *const RenderedFrame, allocator: std.mem.Allocator) !RenderedFrame {
         const channels = try allocator.alloc(FloatPlane, self.channels.len);
         var built: usize = 0;
         errdefer {
@@ -136,7 +134,7 @@ pub const FrameImage = struct {
 };
 
 /// Converts an integer channel to floats in the nominal 0..1 range.
-fn channelToFloat(allocator: std.mem.Allocator, src: *const Plane, depth: headers.BitDepth) Error!FloatPlane {
+fn channelToFloat(allocator: std.mem.Allocator, src: *const Plane, depth: headers.BitDepth) !FloatPlane {
     var dst = try FloatPlane.initUndefined(allocator, src.width, src.height);
     errdefer dst.deinit(allocator);
     if (depth.isFloat()) {
@@ -164,7 +162,7 @@ pub fn frameToImage(
     image_header: *const headers.ImageHeader,
     frame_image: *const FrameImage,
     apply_orientation: bool,
-) Error!Image {
+) !Image {
     const metadata = &image_header.metadata;
     const num_color = frame_image.num_color;
     const alpha_index = metadata.alphaChannel();
@@ -260,7 +258,7 @@ const ChromaTask = struct {
 
     const vec_len = std.simd.suggestVectorLength(f32) orelse 4;
 
-    fn run(t: ChromaTask, start: usize, end: usize) Error!void {
+    fn run(t: ChromaTask, start: usize, end: usize) !void {
         if (!t.vertical) {
             for (start..end) |y| horizontalRow(t.src.row(y), t.dst.row(y));
             return;
@@ -336,7 +334,7 @@ const ChromaTask = struct {
 
 /// Upsamples a chroma-subsampled channel to the full colour sample size
 /// with libjxl's 1:3 / 3:1 interpolation.
-fn upsampleJpegChannel(allocator: std.mem.Allocator, par: parallel.Parallel, plane: *const FloatPlane, shift: vardct.ChannelShift, width: usize, height: usize) Error!FloatPlane {
+fn upsampleJpegChannel(allocator: std.mem.Allocator, par: parallel.Parallel, plane: *const FloatPlane, shift: vardct.ChannelShift, width: usize, height: usize) !FloatPlane {
     const vertical = shift.vshift != 0;
     const src_height = @min(plane.height, if (vertical) (height + 1) / 2 else height);
     var out = try FloatPlane.initUndefined(allocator, width, height);
@@ -354,7 +352,7 @@ fn upsampleJpegChannel(allocator: std.mem.Allocator, par: parallel.Parallel, pla
 
 /// Runs the Gaborish and edge-preserving filters on the colour planes.
 /// Grayscale frames are filtered as three identical channels.
-fn applyRestorationFilters(allocator: std.mem.Allocator, par: parallel.Parallel, frame_header: *const frame.FrameHeader, planes: *std.ArrayList(FloatPlane), filter_input: FilterInput) Error!void {
+fn applyRestorationFilters(allocator: std.mem.Allocator, par: parallel.Parallel, frame_header: *const frame.FrameHeader, planes: *std.ArrayList(FloatPlane), filter_input: FilterInput) !void {
     const filter = &frame_header.restoration_filter;
     if (!filter.gab.enabled and !filter.epf.enabled()) return;
     const original_channels = planes.items.len;
@@ -384,10 +382,10 @@ fn applyRestorationFilters(allocator: std.mem.Allocator, par: parallel.Parallel,
 }
 
 /// Upsamples a plane by 2^shift in place and crops it to `width` x `height`.
-fn upsampleTo(allocator: std.mem.Allocator, plane: *FloatPlane, shift: u32, width: usize, height: usize, metadata: *const headers.ImageMetadata) Error!void {
+fn upsampleTo(allocator: std.mem.Allocator, plane: *FloatPlane, shift: u32, width: usize, height: usize, metadata: *const headers.ImageMetadata) !void {
     var up = try filters.upsampleByFactor(allocator, plane.view(), shift, metadata);
     defer up.deinit(allocator);
-    if (up.width < width or up.height < height) return Error.InvalidData;
+    if (up.width < width or up.height < height) return error.InvalidData;
     var cropped = try FloatPlane.initUndefined(allocator, width, height);
     for (0..height) |y| @memcpy(cropped.row(y), up.row(y)[0..width]);
     plane.deinit(allocator);
@@ -397,7 +395,7 @@ fn upsampleTo(allocator: std.mem.Allocator, plane: *FloatPlane, shift: u32, widt
 /// Renders a decoded frame: chroma upsampling, restoration filters, patches,
 /// splines, upsampling to the frame size and noise. The colour channels are
 /// left in their coded colour space.
-pub fn renderFrame(allocator: std.mem.Allocator, image_header: *const headers.ImageHeader, frame_header: *const frame.FrameHeader, input: RenderInput) Error!RenderedFrame {
+pub fn renderFrame(allocator: std.mem.Allocator, image_header: *const headers.ImageHeader, frame_header: *const frame.FrameHeader, input: RenderInput) !RenderedFrame {
     const metadata = &image_header.metadata;
     const width: usize = frame_header.colorSampleWidth();
     const height: usize = frame_header.colorSampleHeight();
@@ -423,7 +421,7 @@ pub fn renderFrame(allocator: std.mem.Allocator, image_header: *const headers.Im
             p.deinit(allocator);
             p.* = up;
         } else if (p.width != width or p.height != height) {
-            if (p.width < width or p.height < height) return Error.InvalidData;
+            if (p.width < width or p.height < height) return error.InvalidData;
             var cropped = try FloatPlane.initUndefined(allocator, width, height);
             for (0..height) |y| @memcpy(cropped.row(y), p.row(y)[0..width]);
             p.deinit(allocator);
@@ -470,7 +468,7 @@ pub fn renderFrame(allocator: std.mem.Allocator, image_header: *const headers.Im
     for (planes.items[num_color..], frame_header.ec_upsampling, metadata.extra_channels) |*p, ec_upsampling, info| {
         if (p.width == full_width and p.height == full_height) continue;
         const shift = @ctz(ec_upsampling) + info.dim_shift;
-        if (shift == 0) return Error.InvalidData;
+        if (shift == 0) return error.InvalidData;
         try upsampleTo(allocator, p, shift, full_width, full_height, metadata);
     }
 
@@ -478,7 +476,7 @@ pub fn renderFrame(allocator: std.mem.Allocator, image_header: *const headers.Im
         if (num_color == 3) try features.renderNoise(allocator, .{ &planes.items[0], &planes.items[1], &planes.items[2] }, noise, frame_header.groupDim(), input.visible_frames, input.invisible_frames, input.base_correlation);
     }
     for (planes.items) |p| {
-        if (p.width != full_width or p.height != full_height) return Error.InvalidData;
+        if (p.width != full_width or p.height != full_height) return error.InvalidData;
     }
 
     return .{
@@ -502,7 +500,7 @@ const ColourTask = struct {
     /// Channels of the output, the same for every chunk.
     num_color: std.atomic.Value(usize) = .init(3),
 
-    fn run(t: *ColourTask, start: usize, end: usize) Error!void {
+    fn run(t: *ColourTask, start: usize, end: usize) !void {
         const r = t.channels[0][start..end];
         const g = t.channels[1][start..end];
         const b = t.channels[2][start..end];
@@ -510,7 +508,7 @@ const ColourTask = struct {
             colour.ycbcrToRgb(r, g, b);
             return;
         }
-        const encoding = t.encoding orelse return Error.Unsupported;
+        const encoding = t.encoding orelse return error.Unsupported;
         colour.xybToLinearSrgb(r, g, b, &t.metadata.opsin_inverse_matrix, t.metadata.tone_mapping.intensity_target);
         t.num_color.store(try colour.linearSrgbToEncoding(r, g, b, encoding, t.metadata.tone_mapping), .monotonic);
     }
@@ -518,13 +516,13 @@ const ColourTask = struct {
 
 /// Converts the colour channels of a rendered frame from XYB or YCbCr to
 /// the output colour encoding. Grayscale output keeps a single channel.
-pub fn convertColour(allocator: std.mem.Allocator, par: parallel.Parallel, image_header: *const headers.ImageHeader, frame_header: *const frame.FrameHeader, rendered: *RenderedFrame, output: ?headers.ColorEncoding) Error!void {
+pub fn convertColour(allocator: std.mem.Allocator, par: parallel.Parallel, image_header: *const headers.ImageHeader, frame_header: *const frame.FrameHeader, rendered: *RenderedFrame, output: ?headers.ColorEncoding) !void {
     if (rendered.ct_done) return;
     const metadata = &image_header.metadata;
     const channels = rendered.channels;
     var num_color = rendered.num_color;
     if (frame_header.do_ycbcr or metadata.xyb_encoded) {
-        if (num_color != 3) return Error.InvalidData;
+        if (num_color != 3) return error.InvalidData;
         var task = ColourTask{
             .channels = .{ channels[0].data, channels[1].data, channels[2].data },
             .metadata = metadata,
@@ -703,7 +701,7 @@ const Clip = struct {
 };
 
 /// Copies a plane positioned at (`x0`, `y0`) onto a zeroed canvas.
-fn canvasCopy(allocator: std.mem.Allocator, plane: *const FloatPlane, x0: i32, y0: i32, width: usize, height: usize) Error!FloatPlane {
+fn canvasCopy(allocator: std.mem.Allocator, plane: *const FloatPlane, x0: i32, y0: i32, width: usize, height: usize) !FloatPlane {
     var out = try FloatPlane.init(allocator, width, height);
     if (Clip.init(x0, y0, plane.width, plane.height, width, height)) |clip| {
         for (0..clip.size[1]) |y| {
@@ -733,13 +731,13 @@ fn isPremultiplied(metadata: *const headers.ImageMetadata, alpha_idx: usize) boo
 
 /// Composites a rendered frame onto the image canvas according to its
 /// blending information, starting from the referenced frames.
-pub fn composite(allocator: std.mem.Allocator, image_header: *const headers.ImageHeader, frame_header: *const frame.FrameHeader, new: *const RenderedFrame, references: *const [4]?RenderedFrame) Error!RenderedFrame {
+pub fn composite(allocator: std.mem.Allocator, image_header: *const headers.ImageHeader, frame_header: *const frame.FrameHeader, new: *const RenderedFrame, references: *const [4]?RenderedFrame) !RenderedFrame {
     const metadata = &image_header.metadata;
     const width: usize = image_header.size.width;
     const height: usize = image_header.size.height;
     const num_color = new.num_color;
     const num_extra = metadata.extra_channels.len;
-    if (new.channels.len != num_color + num_extra) return Error.InvalidData;
+    if (new.channels.len != num_color + num_extra) return error.InvalidData;
 
     const out = try allocator.alloc(FloatPlane, new.channels.len);
     var built: usize = 0;
@@ -751,7 +749,7 @@ pub fn composite(allocator: std.mem.Allocator, image_header: *const headers.Imag
         const info = if (idx < num_color) frame_header.blending_info else frame_header.ec_blending_info[idx - num_color];
         const base: ?*const RenderedFrame = if (references[info.source]) |*r| r else null;
         if (base) |b| {
-            if (b.channels.len != new.channels.len) return Error.InvalidData;
+            if (b.channels.len != new.channels.len) return error.InvalidData;
         }
         dst.* = if (base) |b| try canvasCopy(allocator, &b.channels[idx], b.x0, b.y0, width, height) else try FloatPlane.init(allocator, width, height);
         built += 1;
@@ -767,7 +765,7 @@ pub fn composite(allocator: std.mem.Allocator, image_header: *const headers.Imag
         var premultiplied = false;
         if (num_extra > 0 and info.mode.usesAlpha()) {
             const alpha_idx: usize = info.alpha_channel;
-            if (alpha_idx >= num_extra) return Error.InvalidData;
+            if (alpha_idx >= num_extra) return error.InvalidData;
             if (alpha_idx + num_color != idx) {
                 if (base) |b| {
                     base_alpha_plane = try canvasCopy(allocator, &b.channels[num_color + alpha_idx], b.x0, b.y0, width, height);
@@ -784,17 +782,17 @@ pub fn composite(allocator: std.mem.Allocator, image_header: *const headers.Imag
 
 /// Blends the patches of a frame, copied from the reference frames, onto its
 /// channels, which must all have the same size.
-fn applyPatches(image_header: *const headers.ImageHeader, planes: []FloatPlane, num_color: usize, references: *const [4]?RenderedFrame, patches: *const features.Patches) Error!void {
+fn applyPatches(image_header: *const headers.ImageHeader, planes: []FloatPlane, num_color: usize, references: *const [4]?RenderedFrame, patches: *const features.Patches) !void {
     const metadata = &image_header.metadata;
     const num_extra = metadata.extra_channels.len;
     const width = planes[0].width;
     const height = planes[0].height;
     for (planes) |p| {
-        if (p.width != width or p.height != height) return Error.InvalidData;
+        if (p.width != width or p.height != height) return error.InvalidData;
     }
     for (patches.refs) |ref| {
-        const source: *const RenderedFrame = if (references[ref.ref_idx]) |*r| r else return Error.InvalidData;
-        if (source.channels.len != planes.len or source.num_color != num_color) return Error.InvalidData;
+        const source: *const RenderedFrame = if (references[ref.ref_idx]) |*r| r else return error.InvalidData;
+        if (source.channels.len != planes.len or source.num_color != num_color) return error.InvalidData;
         for (ref.targets) |target| {
             // Clip the patch to the frame, then to the reference frame.
             const in_frame = Clip.init(target.x, target.y, ref.width, ref.height, width, height) orelse continue;
@@ -813,7 +811,7 @@ fn applyPatches(image_header: *const headers.ImageHeader, planes: []FloatPlane, 
                 var premultiplied = false;
                 if (blending.mode.usesAlpha()) {
                     const alpha_idx: usize = blending.alpha_channel;
-                    if (alpha_idx >= num_extra) return Error.InvalidData;
+                    if (alpha_idx >= num_extra) return error.InvalidData;
                     if (alpha_idx + num_color != idx) {
                         base_alpha = planes[num_color + alpha_idx].view().sub(fx, fy, w, h);
                         new_alpha = source.channels[num_color + alpha_idx].view().sub(rx, ry, w, h);
@@ -834,7 +832,7 @@ const ModularColourTask = struct {
     xyb: bool,
     m: [3]f32,
 
-    fn run(t: ModularColourTask, start: usize, end: usize) Error!void {
+    fn run(t: ModularColourTask, start: usize, end: usize) !void {
         if (t.xyb) {
             // Channels are stored as Y, X, B; B is coded relative to Y.
             for (t.out[0].data[start..end], t.out[1].data[start..end], t.out[2].data[start..end], t.channels[0].data[start..end], t.channels[1].data[start..end], t.channels[2].data[start..end]) |*x, *y, *b, cy, cx, cb| {
@@ -856,9 +854,9 @@ const ModularColourTask = struct {
 
 /// Converts the integer colour channels of a Modular frame to float planes:
 /// plain bit depth scaling, or the XYB dequantisation when `xyb`.
-pub fn modularColourToFloat(allocator: std.mem.Allocator, par: parallel.Parallel, image_header: *const headers.ImageHeader, num_color: usize, channels: []const Plane, xyb: bool, lf_dequant: frame.LfChannelDequant) Error![]FloatPlane {
+pub fn modularColourToFloat(allocator: std.mem.Allocator, par: parallel.Parallel, image_header: *const headers.ImageHeader, num_color: usize, channels: []const Plane, xyb: bool, lf_dequant: frame.LfChannelDequant) ![]FloatPlane {
     const metadata = &image_header.metadata;
-    if (xyb and num_color != 3) return Error.InvalidData;
+    if (xyb and num_color != 3) return error.InvalidData;
     const out = try allocator.alloc(FloatPlane, num_color);
     var built: usize = 0;
     errdefer {

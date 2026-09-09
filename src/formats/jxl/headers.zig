@@ -12,8 +12,6 @@ const tables = @import("tables.zig");
 const BitReader = bit_reader.BitReader;
 const U32 = bit_reader.U32;
 
-pub const Error = Image.ReadError;
-
 /// 0xFF0A, read LSB-first as a 16-bit value.
 pub const CODESTREAM_SIGNATURE: u16 = 0x0aff;
 /// Limit of the specification's highest level.
@@ -24,7 +22,7 @@ pub const SizeHeader = struct {
     width: u32,
     height: u32,
 
-    pub fn read(br: *BitReader) Error!SizeHeader {
+    pub fn read(br: *BitReader) !SizeHeader {
         const div8 = try br.readBool();
         const height: u32 = if (div8)
             8 * (1 + try br.readBits(5))
@@ -37,7 +35,7 @@ pub const SizeHeader = struct {
             8 * (1 + try br.readBits(5))
         else
             try br.readU32(.{ U32.bitsOffset(1, 9), U32.bitsOffset(1, 13), U32.bitsOffset(1, 18), U32.bitsOffset(1, 30) });
-        if (width == 0 or height == 0) return Error.InvalidData;
+        if (width == 0 or height == 0) return error.InvalidData;
         return .{ .width = width, .height = height };
     }
 };
@@ -46,7 +44,7 @@ pub const PreviewHeader = struct {
     width: u32,
     height: u32,
 
-    pub fn read(br: *BitReader) Error!PreviewHeader {
+    pub fn read(br: *BitReader) !PreviewHeader {
         const div8 = try br.readBool();
         const height: u32 = if (div8)
             8 * try br.readU32(.{ U32.constant(16), U32.constant(32), U32.bitsOffset(1, 5), U32.bitsOffset(33, 9) })
@@ -59,12 +57,12 @@ pub const PreviewHeader = struct {
             8 * try br.readU32(.{ U32.constant(16), U32.constant(32), U32.bitsOffset(1, 5), U32.bitsOffset(33, 9) })
         else
             try br.readU32(.{ U32.bitsOffset(1, 6), U32.bitsOffset(65, 8), U32.bitsOffset(321, 10), U32.bitsOffset(1345, 12) });
-        if (width == 0 or height == 0) return Error.InvalidData;
+        if (width == 0 or height == 0) return error.InvalidData;
         return .{ .width = width, .height = height };
     }
 };
 
-fn widthFromRatio(ratio: u32, height: u32) Error!u32 {
+fn widthFromRatio(ratio: u32, height: u32) !u32 {
     const h: u64 = height;
     const width: u64 = switch (ratio) {
         1 => h,
@@ -74,9 +72,9 @@ fn widthFromRatio(ratio: u32, height: u32) Error!u32 {
         5 => h * 16 / 9,
         6 => h * 5 / 4,
         7 => h * 2,
-        else => return Error.InvalidData,
+        else => return error.InvalidData,
     };
-    return std.math.cast(u32, width) orelse Error.InvalidData;
+    return std.math.cast(u32, width) orelse error.InvalidData;
 }
 
 /// Ticks per second are `tps_numerator / tps_denominator`.
@@ -87,14 +85,14 @@ pub const AnimationHeader = struct {
     num_loops: u32,
     have_timecodes: bool,
 
-    pub fn read(br: *BitReader) Error!AnimationHeader {
+    pub fn read(br: *BitReader) !AnimationHeader {
         const header = AnimationHeader{
             .tps_numerator = try br.readU32(.{ U32.constant(100), U32.constant(1000), U32.bitsOffset(1, 10), U32.bitsOffset(1, 30) }),
             .tps_denominator = try br.readU32(.{ U32.constant(1), U32.constant(1001), U32.bitsOffset(1, 8), U32.bitsOffset(1, 10) }),
             .num_loops = try br.readU32(.{ U32.constant(0), U32.bitsOffset(0, 3), U32.bitsOffset(0, 16), U32.bitsOffset(0, 32) }),
             .have_timecodes = try br.readBool(),
         };
-        if (header.tps_numerator == 0 or header.tps_denominator == 0) return Error.InvalidData;
+        if (header.tps_numerator == 0 or header.tps_denominator == 0) return error.InvalidData;
         return header;
     }
 };
@@ -111,18 +109,18 @@ pub const BitDepth = union(enum) {
 
     pub const default = BitDepth{ .integer = 8 };
 
-    pub fn read(br: *BitReader) Error!BitDepth {
+    pub fn read(br: *BitReader) !BitDepth {
         const float_sample = try br.readBool();
         if (float_sample) {
             const bits_per_sample = try br.readU32(.{ U32.constant(32), U32.constant(16), U32.constant(24), U32.bitsOffset(1, 6) });
             const exp_bits = 1 + try br.readBits(4);
-            if (exp_bits < 2 or exp_bits > 8) return Error.InvalidData;
+            if (exp_bits < 2 or exp_bits > 8) return error.InvalidData;
             const mantissa_bits = bits_per_sample -% (exp_bits + 1);
-            if (mantissa_bits < 2 or mantissa_bits > 23) return Error.InvalidData;
+            if (mantissa_bits < 2 or mantissa_bits > 23) return error.InvalidData;
             return .{ .float = .{ .bits_per_sample = bits_per_sample, .exp_bits = exp_bits } };
         }
         const bits_per_sample = try br.readU32(.{ U32.constant(8), U32.constant(10), U32.constant(12), U32.bitsOffset(1, 6) });
-        if (bits_per_sample > 31) return Error.InvalidData;
+        if (bits_per_sample > 31) return error.InvalidData;
         return .{ .integer = bits_per_sample };
     }
 
@@ -179,7 +177,7 @@ pub const ExtraChannelInfo = struct {
     /// Owned by the image header.
     name: []const u8 = "",
 
-    pub fn read(allocator: std.mem.Allocator, br: *BitReader) Error!ExtraChannelInfo {
+    pub fn read(allocator: std.mem.Allocator, br: *BitReader) !ExtraChannelInfo {
         const default_alpha = try br.readBool();
         if (default_alpha) return .{};
 
@@ -216,12 +214,12 @@ pub const ExtraChannelInfo = struct {
 };
 
 /// Reads a Name field: a length followed by that many UTF-8 bytes.
-fn readName(allocator: std.mem.Allocator, br: *BitReader) Error![]const u8 {
+fn readName(allocator: std.mem.Allocator, br: *BitReader) ![]const u8 {
     const len = try br.readU32(.{ U32.constant(0), U32.bitsOffset(0, 4), U32.bitsOffset(16, 5), U32.bitsOffset(48, 10) });
     const name = try allocator.alloc(u8, len);
     errdefer allocator.free(name);
     for (name) |*byte| byte.* = @intCast(try br.readBits(8));
-    if (!std.unicode.utf8ValidateSlice(name)) return Error.InvalidData;
+    if (!std.unicode.utf8ValidateSlice(name)) return error.InvalidData;
     return name;
 }
 
@@ -238,7 +236,7 @@ pub const CustomXy = struct {
     x: i32,
     y: i32,
 
-    pub fn read(br: *BitReader) Error!CustomXy {
+    pub fn read(br: *BitReader) !CustomXy {
         const spec = comptime [4]U32{ U32.bitsOffset(0, 19), U32.bitsOffset(524288, 19), U32.bitsOffset(1048576, 20), U32.bitsOffset(2097152, 21) };
         return .{
             .x = bit_reader.unpackSigned(try br.readU32(spec)),
@@ -259,7 +257,7 @@ pub const WhitePoint = union(enum) {
 
     const Raw = enum(u8) { d65 = 1, custom = 2, e = 10, dci = 11 };
 
-    pub fn read(br: *BitReader) Error!WhitePoint {
+    pub fn read(br: *BitReader) !WhitePoint {
         return switch (try br.readEnum(Raw)) {
             .d65 => .d65,
             .custom => .{ .custom = try CustomXy.read(br) },
@@ -283,7 +281,7 @@ pub const Primaries = union(enum) {
 
     const Raw = enum(u8) { srgb = 1, custom = 2, bt2100 = 9, p3 = 11 };
 
-    pub fn read(br: *BitReader) Error!Primaries {
+    pub fn read(br: *BitReader) !Primaries {
         return switch (try br.readEnum(Raw)) {
             .srgb => .srgb,
             .custom => .{ .custom = .{
@@ -311,11 +309,11 @@ pub const TransferFunction = union(enum) {
 
     const Raw = enum(u8) { bt709 = 1, unknown = 2, linear = 8, srgb = 13, pq = 16, dci = 17, hlg = 18 };
 
-    pub fn read(br: *BitReader) Error!TransferFunction {
+    pub fn read(br: *BitReader) !TransferFunction {
         const have_gamma = try br.readBool();
         if (have_gamma) {
             const gamma = try br.readBits(24);
-            if (gamma == 0 or gamma > 10_000_000) return Error.InvalidData;
+            if (gamma == 0 or gamma > 10_000_000) return error.InvalidData;
             return .{ .gamma = gamma };
         }
         return switch (try br.readEnum(Raw)) {
@@ -351,7 +349,7 @@ pub const ColorEncoding = struct {
     transfer_function: TransferFunction = .srgb,
     rendering_intent: RenderingIntent = .relative,
 
-    pub fn read(br: *BitReader) Error!ColorEncoding {
+    pub fn read(br: *BitReader) !ColorEncoding {
         const all_default = try br.readBool();
         if (all_default) return .{};
 
@@ -388,7 +386,7 @@ pub const ToneMapping = struct {
     relative_to_max_display: bool = false,
     linear_below: f32 = 0.0,
 
-    pub fn read(br: *BitReader) Error!ToneMapping {
+    pub fn read(br: *BitReader) !ToneMapping {
         const all_default = try br.readBool();
         if (all_default) return .{};
         const tone_mapping = ToneMapping{
@@ -397,9 +395,9 @@ pub const ToneMapping = struct {
             .relative_to_max_display = try br.readBool(),
             .linear_below = try br.readF16(),
         };
-        if (tone_mapping.intensity_target <= 0.0) return Error.InvalidData;
-        if (tone_mapping.min_nits < 0.0 or tone_mapping.min_nits > tone_mapping.intensity_target) return Error.InvalidData;
-        if (tone_mapping.linear_below < 0.0 or (tone_mapping.relative_to_max_display and tone_mapping.linear_below > 1.0)) return Error.InvalidData;
+        if (tone_mapping.intensity_target <= 0.0) return error.InvalidData;
+        if (tone_mapping.min_nits < 0.0 or tone_mapping.min_nits > tone_mapping.intensity_target) return error.InvalidData;
+        if (tone_mapping.linear_below < 0.0 or (tone_mapping.relative_to_max_display and tone_mapping.linear_below > 1.0)) return error.InvalidData;
         return tone_mapping;
     }
 };
@@ -418,7 +416,7 @@ pub const OpsinInverseMatrix = struct {
     },
     quant_bias_numerator: f32 = 0.145,
 
-    pub fn read(br: *BitReader) Error!OpsinInverseMatrix {
+    pub fn read(br: *BitReader) !OpsinInverseMatrix {
         const all_default = try br.readBool();
         if (all_default) return .{};
         var matrix: OpsinInverseMatrix = undefined;
@@ -434,16 +432,16 @@ pub const OpsinInverseMatrix = struct {
 
 /// Extensions: a bit set of unknown extensions, each followed by its
 /// payload length. The payloads are skipped.
-pub fn skipExtensions(br: *BitReader) Error!void {
+pub fn skipExtensions(br: *BitReader) !void {
     const extension_bits = try br.readU64();
     var total_bits: u64 = 0;
     var bits = extension_bits;
     while (bits != 0) : (bits >>= 1) {
         if (bits & 1 != 0) {
-            total_bits = std.math.add(u64, total_bits, try br.readU64()) catch return Error.InvalidData;
+            total_bits = std.math.add(u64, total_bits, try br.readU64()) catch return error.InvalidData;
         }
     }
-    const to_skip = std.math.cast(usize, total_bits) orelse return Error.InvalidData;
+    const to_skip = std.math.cast(usize, total_bits) orelse return error.InvalidData;
     try br.skipBits(to_skip);
 }
 
@@ -467,7 +465,7 @@ pub const ImageMetadata = struct {
     up4_weights: [55]f32 = tables.default_up4_weights,
     up8_weights: [210]f32 = tables.default_up8_weights,
 
-    pub fn read(allocator: std.mem.Allocator, br: *BitReader) Error!ImageMetadata {
+    pub fn read(allocator: std.mem.Allocator, br: *BitReader) !ImageMetadata {
         var metadata = ImageMetadata{};
         errdefer metadata.deinit(allocator);
 
@@ -484,7 +482,7 @@ pub const ImageMetadata = struct {
             metadata.modular_16bit_buffers = try br.readBool();
 
             const num_extra = try br.readU32(.{ U32.constant(0), U32.constant(1), U32.bitsOffset(2, 4), U32.bitsOffset(1, 12) });
-            if (num_extra > MAX_EXTRA_CHANNELS) return Error.InvalidData;
+            if (num_extra > MAX_EXTRA_CHANNELS) return error.InvalidData;
             const extra_channels = try allocator.alloc(ExtraChannelInfo, num_extra);
             // Make partially filled arrays safe to free.
             @memset(extra_channels, .{});
@@ -547,8 +545,8 @@ pub const ImageHeader = struct {
     size: SizeHeader,
     metadata: ImageMetadata,
 
-    pub fn read(allocator: std.mem.Allocator, br: *BitReader) Error!ImageHeader {
-        if (try br.readBits(16) != CODESTREAM_SIGNATURE) return Error.InvalidData;
+    pub fn read(allocator: std.mem.Allocator, br: *BitReader) !ImageHeader {
+        if (try br.readBits(16) != CODESTREAM_SIGNATURE) return error.InvalidData;
         const size = try SizeHeader.read(br);
         const metadata = try ImageMetadata.read(allocator, br);
         return .{ .size = size, .metadata = metadata };

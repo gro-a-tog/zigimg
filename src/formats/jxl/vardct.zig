@@ -23,8 +23,6 @@ const FloatPlane = grid.Plane(f32);
 const FloatGrid = grid.View(f32);
 const IntGrid = grid.View(i32);
 
-pub const Error = Image.ReadError;
-
 //------------------------------------------------------------------------------
 // Transform types
 
@@ -57,8 +55,8 @@ pub const TransformType = enum(u8) {
     dct256x128 = 25,
     dct128x256 = 26,
 
-    pub fn fromInt(value: i32) Error!TransformType {
-        if (value < 0 or value > 26) return Error.InvalidData;
+    pub fn fromInt(value: i32) !TransformType {
+        if (value < 0 or value > 26) return error.InvalidData;
         return @fromBackingInt(@as(u8, @intCast(value)));
     }
 
@@ -224,7 +222,7 @@ pub const Quantizer = struct {
     global_scale: u32,
     quant_lf: u32,
 
-    fn read(br: *BitReader) Error!Quantizer {
+    fn read(br: *BitReader) !Quantizer {
         return .{
             .global_scale = try br.readU32(.{ U32.bitsOffset(1, 11), U32.bitsOffset(2049, 11), U32.bitsOffset(4097, 12), U32.bitsOffset(8193, 16) }),
             .quant_lf = try br.readU32(.{ U32.constant(16), U32.bitsOffset(1, 5), U32.bitsOffset(1, 8), U32.bitsOffset(1, 16) }),
@@ -239,7 +237,7 @@ pub const LfChannelCorrelation = struct {
     x_factor_lf: u32 = 128,
     b_factor_lf: u32 = 128,
 
-    fn read(br: *BitReader) Error!LfChannelCorrelation {
+    fn read(br: *BitReader) !LfChannelCorrelation {
         if (try br.readBool()) return .{};
         return .{
             .colour_factor = try br.readU32(.{ U32.constant(84), U32.constant(256), U32.bitsOffset(2, 8), U32.bitsOffset(258, 16) }),
@@ -258,7 +256,7 @@ pub const HfBlockContext = struct {
     block_ctx_map: []u8,
     num_block_clusters: u32,
 
-    fn read(allocator: std.mem.Allocator, br: *BitReader) Error!HfBlockContext {
+    fn read(allocator: std.mem.Allocator, br: *BitReader) !HfBlockContext {
         var ctx = HfBlockContext{ .qf_thresholds = &.{}, .lf_thresholds = .{ &.{}, &.{}, &.{} }, .block_ctx_map = &.{}, .num_block_clusters = 0 };
         errdefer ctx.deinit(allocator);
 
@@ -284,12 +282,12 @@ pub const HfBlockContext = struct {
         for (ctx.qf_thresholds) |*t| {
             t.* = 1 + try br.readU32(.{ U32.bitsOffset(0, 2), U32.bitsOffset(4, 3), U32.bitsOffset(12, 5), U32.bitsOffset(44, 8) });
         }
-        if (bsize > 64) return Error.InvalidData;
+        if (bsize > 64) return error.InvalidData;
 
         ctx.block_ctx_map = try entropy.readClusters(allocator, br, bsize * 39);
         var num_clusters: u32 = 0;
         for (ctx.block_ctx_map) |c| num_clusters = @max(num_clusters, @as(u32, c) + 1);
-        if (num_clusters > 16) return Error.InvalidData;
+        if (num_clusters > 16) return error.InvalidData;
         ctx.num_block_clusters = num_clusters;
         return ctx;
     }
@@ -307,7 +305,7 @@ pub const LfGlobalVarDct = struct {
     hf_block_ctx: HfBlockContext,
     lf_chan_corr: LfChannelCorrelation,
 
-    pub fn read(allocator: std.mem.Allocator, br: *BitReader) Error!LfGlobalVarDct {
+    pub fn read(allocator: std.mem.Allocator, br: *BitReader) !LfGlobalVarDct {
         const quantizer = try Quantizer.read(br);
         const hf_block_ctx = try HfBlockContext.read(allocator, br);
         errdefer {
@@ -341,7 +339,7 @@ pub const LfCoeff = struct {
         jpeg_upsampling: [3]u32,
         bits_per_sample: u32,
         global_tree: ?*const modular.MaTree,
-    ) Error!LfCoeff {
+    ) !LfCoeff {
         const extra_precision = try br.readBits(2);
         const width = (lf_width + 7) / 8;
         const height = (lf_height + 7) / 8;
@@ -405,7 +403,7 @@ pub const HfMetadata = struct {
         global_tree: ?*const modular.MaTree,
         epf: ?struct { quant_mul: f32, sharp_lut: [8]f32 },
         quantizer_global_scale: u32,
-    ) Error!HfMetadata {
+    ) !HfMetadata {
         var bw: usize = (lf_width + 7) / 8;
         var bh: usize = (lf_height + 7) / 8;
         var h_upsample = false;
@@ -452,24 +450,24 @@ pub const HfMetadata = struct {
                     x += 1;
                     continue;
                 }
-                if (data_idx >= nb_blocks) return Error.InvalidData;
+                if (data_idx >= nb_blocks) return error.InvalidData;
                 const dct_select = try TransformType.fromInt(block_info_raw.row(0)[data_idx]);
                 const hf_mul = block_info_raw.row(1)[data_idx] +% 1;
-                if (hf_mul <= 0) return Error.InvalidData;
+                if (hf_mul <= 0) return error.InvalidData;
                 const size = dct_select.blockSize();
                 const dw: usize = size[0];
                 const dh: usize = size[1];
-                if (x % 32 + dw > 32 or y % 32 + dh > 32) return Error.InvalidData;
-                if (x + dw > bw or y + dh > bh) return Error.InvalidData;
+                if (x % 32 + dw > 32 or y % 32 + dh > 32) return error.InvalidData;
+                if (x + dw > bw or y + dh > bh) return error.InvalidData;
 
                 for (0..dh) |dy| {
                     for (0..dw) |dx| {
                         const idx = (y + dy) * bw + x + dx;
-                        if (block_info[idx] != .uninit) return Error.InvalidData;
+                        if (block_info[idx] != .uninit) return error.InvalidData;
                         block_info[idx] = if (dx == 0 and dy == 0) .{ .data = .{ .dct_select = dct_select, .hf_mul = hf_mul } } else .occupied;
                         if (epf_scale) |scale| {
                             const sharp = sharpness.row(y + dy)[x + dx];
-                            if (sharp < 0 or sharp >= 8) return Error.InvalidData;
+                            if (sharp < 0 or sharp >= 8) return error.InvalidData;
                             epf_sigma.row(y + dy)[x + dx] = scale / @as(f32, @floatFromInt(hf_mul)) * epf.?.sharp_lut[@intCast(sharp)];
                         }
                     }
@@ -542,7 +540,7 @@ fn fillNaturalOrder(bw: usize, bh: usize, output: [][2]u16) void {
 const NaturalOrders = struct {
     orders: [13][][2]u16,
 
-    fn init(allocator: std.mem.Allocator) Error!NaturalOrders {
+    fn init(allocator: std.mem.Allocator) !NaturalOrders {
         var self: NaturalOrders = undefined;
         var built: usize = 0;
         errdefer for (self.orders[0..built]) |o| allocator.free(o);
@@ -566,7 +564,7 @@ pub const HfPass = struct {
     orders: [13][3][][2]u16,
     histograms: entropy.Histograms,
 
-    fn read(allocator: std.mem.Allocator, br: *BitReader, natural: *const NaturalOrders, hf_block_ctx: *const HfBlockContext, num_hf_presets: u32) Error!HfPass {
+    fn read(allocator: std.mem.Allocator, br: *BitReader, natural: *const NaturalOrders, hf_block_ctx: *const HfBlockContext, num_hf_presets: u32) !HfPass {
         var orders: [13][3][][2]u16 = undefined;
         for (&orders) |*per_channel| {
             for (per_channel) |*o| o.* = &.{};
@@ -645,7 +643,7 @@ const DequantEncoding = union(enum) {
     }
 };
 
-fn dupeParams(allocator: std.mem.Allocator, comptime n: usize, params: [3][n]f32) Error![3][]f32 {
+fn dupeParams(allocator: std.mem.Allocator, comptime n: usize, params: [3][n]f32) ![3][]f32 {
     var out: [3][]f32 = undefined;
     var built: usize = 0;
     errdefer for (out[0..built]) |p| allocator.free(p);
@@ -656,7 +654,7 @@ fn dupeParams(allocator: std.mem.Allocator, comptime n: usize, params: [3][n]f32
     return out;
 }
 
-fn commonSeqParams(allocator: std.mem.Allocator, first: [3]f32) Error![3][]f32 {
+fn commonSeqParams(allocator: std.mem.Allocator, first: [3]f32) ![3][]f32 {
     var out: [3][]f32 = undefined;
     var built: usize = 0;
     errdefer for (out[0..built]) |p| allocator.free(p);
@@ -671,7 +669,7 @@ fn commonSeqParams(allocator: std.mem.Allocator, first: [3]f32) Error![3][]f32 {
     return out;
 }
 
-fn defaultEncoding(allocator: std.mem.Allocator, dct_select: TransformType) Error!DequantEncoding {
+fn defaultEncoding(allocator: std.mem.Allocator, dct_select: TransformType) !DequantEncoding {
     return switch (dct_select) {
         .dct8 => .{ .dct = try dupeParams(allocator, 6, quant_tables.dct8) },
         .hornuss => .{ .hornuss = quant_tables.hornuss },
@@ -697,7 +695,7 @@ fn defaultEncoding(allocator: std.mem.Allocator, dct_select: TransformType) Erro
     };
 }
 
-fn readFixed(comptime n: usize, br: *BitReader) Error![3][n]f32 {
+fn readFixed(comptime n: usize, br: *BitReader) ![3][n]f32 {
     var out: [3][n]f32 = undefined;
     for (&out) |*row| {
         for (row) |*v| v.* = try br.readF16();
@@ -705,7 +703,7 @@ fn readFixed(comptime n: usize, br: *BitReader) Error![3][n]f32 {
     return out;
 }
 
-fn readDctParams(allocator: std.mem.Allocator, br: *BitReader) Error![3][]f32 {
+fn readDctParams(allocator: std.mem.Allocator, br: *BitReader) ![3][]f32 {
     const num_params = try br.readBits(4) + 1;
     var out: [3][]f32 = undefined;
     var built: usize = 0;
@@ -721,12 +719,12 @@ fn readDctParams(allocator: std.mem.Allocator, br: *BitReader) Error![3][]f32 {
     return out;
 }
 
-fn readEncoding(allocator: std.mem.Allocator, br: *BitReader, dct_select: TransformType, bit_depth: u32, stream_index: u32, global_tree: ?*const modular.MaTree) Error!DequantEncoding {
+fn readEncoding(allocator: std.mem.Allocator, br: *BitReader, dct_select: TransformType, bit_depth: u32, stream_index: u32, global_tree: ?*const modular.MaTree) !DequantEncoding {
     const mode = try br.readBits(3);
     if (mode >= 1 and mode <= 5) {
         switch (dct_select.matrixIndex()) {
             0, 1, 2, 3, 9, 10 => {},
-            else => return Error.InvalidData,
+            else => return error.InvalidData,
         }
     }
     return switch (mode) {
@@ -785,13 +783,13 @@ fn mult(x: f32) f32 {
     return if (x > 0.0) 1.0 + x else 1.0 / (1.0 - x);
 }
 
-fn dctQuantWeights(allocator: std.mem.Allocator, params: []const f32, width: usize, height: usize) Error![]f32 {
+fn dctQuantWeights(allocator: std.mem.Allocator, params: []const f32, width: usize, height: usize) ![]f32 {
     const bands = try allocator.alloc(f32, params.len);
     defer allocator.free(bands);
     bands[0] = params[0];
     for (params[1..], 1..) |p, i| {
         bands[i] = bands[i - 1] * mult(p);
-        if (bands[i] <= 0.0) return Error.InvalidData;
+        if (bands[i] <= 0.0) return error.InvalidData;
     }
     const out = try allocator.alloc(f32, width * height);
     for (0..height) |y| {
@@ -807,7 +805,7 @@ fn dctQuantWeights(allocator: std.mem.Allocator, params: []const f32, width: usi
 
 /// Turns the encoded parameters into a dequantisation matrix per channel
 /// (already inverted, in raster order of the matrix size).
-fn buildMatrix(allocator: std.mem.Allocator, dct_select: TransformType, encoding: *const DequantEncoding) Error![3][]f32 {
+fn buildMatrix(allocator: std.mem.Allocator, dct_select: TransformType, encoding: *const DequantEncoding) ![3][]f32 {
     const size = dct_select.matrixSize();
     const width: usize = size[0];
     const height: usize = size[1];
@@ -933,7 +931,7 @@ fn buildMatrix(allocator: std.mem.Allocator, dct_select: TransformType, encoding
     for (weights) |w| {
         for (w) |*v| {
             if (need_recip) v.* = 1.0 / v.*;
-            if (v.* >= 1e8 or v.* <= 0.0) return Error.InvalidData;
+            if (v.* >= 1e8 or v.* <= 0.0) return error.InvalidData;
         }
     }
     return weights;
@@ -950,7 +948,7 @@ const MatrixTask = struct {
     used: [17]bool,
     set: *DequantMatrixSet,
 
-    fn run(t: MatrixTask, idx: usize) Error!void {
+    fn run(t: MatrixTask, idx: usize) !void {
         if (!t.used[idx] or t.set.matrices[idx][0].len > 0) return;
         const dct_select = dct_select_list[idx];
         const matrix = try buildMatrix(t.allocator, dct_select, &t.set.encodings[idx]);
@@ -980,7 +978,7 @@ pub const DequantMatrixSet = struct {
     matrices_tr: [17][3][]f32,
 
     /// Reads the encodings of all 17 families; `build` computes matrices.
-    pub fn read(allocator: std.mem.Allocator, br: *BitReader, bit_depth: u32, num_lf_groups: u32, global_tree: ?*const modular.MaTree) Error!DequantMatrixSet {
+    pub fn read(allocator: std.mem.Allocator, br: *BitReader, bit_depth: u32, num_lf_groups: u32, global_tree: ?*const modular.MaTree) !DequantMatrixSet {
         var set: DequantMatrixSet = undefined;
         for (&set.matrices, &set.matrices_tr) |*matrix, *matrix_tr| {
             matrix.* = @splat(&.{});
@@ -997,7 +995,7 @@ pub const DequantMatrixSet = struct {
     }
 
     /// Builds the matrices of the families in `used`, concurrently.
-    pub fn build(self: *DequantMatrixSet, allocator: std.mem.Allocator, used: [17]bool, par: parallel.Parallel) Error!void {
+    pub fn build(self: *DequantMatrixSet, allocator: std.mem.Allocator, used: [17]bool, par: parallel.Parallel) !void {
         try par.forEach(self.encodings.len, MatrixTask{ .allocator = allocator, .used = used, .set = self }, MatrixTask.run);
     }
 
@@ -1024,7 +1022,7 @@ pub const HfGlobal = struct {
     natural_orders: NaturalOrders,
 
     /// Reads the section; the dequantisation matrices still have to be built.
-    pub fn read(allocator: std.mem.Allocator, br: *BitReader, bit_depth: u32, num_lf_groups: u32, num_groups: u32, num_passes: u32, hf_block_ctx: *const HfBlockContext, global_tree: ?*const modular.MaTree) Error!HfGlobal {
+    pub fn read(allocator: std.mem.Allocator, br: *BitReader, bit_depth: u32, num_lf_groups: u32, num_groups: u32, num_passes: u32, hf_block_ctx: *const HfBlockContext, global_tree: ?*const modular.MaTree) !HfGlobal {
         var dequant_matrices = try DequantMatrixSet.read(allocator, br, bit_depth, num_lf_groups, global_tree);
         errdefer dequant_matrices.deinit(allocator);
         const num_hf_presets = 1 + try br.readBits(entropy.ceilLog2Plus1(num_groups - 1));
@@ -1090,7 +1088,7 @@ pub const HfCoeffParams = struct {
 
 /// Decodes the HF coefficients of one pass group, adding them to the
 /// coefficient grids (X, Y, B order, group-local, in 8x8 block raster).
-pub fn decodeHfCoefficients(allocator: std.mem.Allocator, br: *BitReader, params: HfCoeffParams, coeff_out: [3]IntGrid) Error!void {
+pub fn decodeHfCoefficients(allocator: std.mem.Allocator, br: *BitReader, params: HfCoeffParams, coeff_out: [3]IntGrid) !void {
     const hf_pass = &params.hf_global.passes[params.pass_idx];
     const ctx = params.hf_block_ctx;
     const num_block_clusters = ctx.num_block_clusters;
@@ -1103,7 +1101,7 @@ pub fn decodeHfCoefficients(allocator: std.mem.Allocator, br: *BitReader, params
 
     const hfp_bits = entropy.ceilLog2Plus1(params.hf_global.num_hf_presets - 1);
     const hfp = try br.readBits(hfp_bits);
-    if (hfp >= params.hf_global.num_hf_presets) return Error.InvalidData;
+    if (hfp >= params.hf_global.num_hf_presets) return error.InvalidData;
 
     const ctx_size = 495 * num_block_clusters;
     const cluster_map = hf_pass.histograms.clusters[ctx_size * hfp ..][0..ctx_size];
@@ -1179,7 +1177,7 @@ pub fn decodeHfCoefficients(allocator: std.mem.Allocator, br: *BitReader, params
                 const non_zeros_ctx = block_ctx + nz_idx * num_block_clusters;
 
                 var non_zeros = try reader.readClustered(allocator, br, cluster_map[non_zeros_ctx], 0);
-                if (non_zeros > (@as(u32, 63) << num_blocks_log)) return Error.InvalidData;
+                if (non_zeros > (@as(u32, 63) << num_blocks_log)) return error.InvalidData;
                 const non_zeros_val = (non_zeros + @as(u32, @intCast(num_blocks)) - 1) >> num_blocks_log;
                 for (0..w8) |dx| non_zeros_row[sx + dx] = non_zeros_val;
                 if (non_zeros == 0) continue;
@@ -1194,7 +1192,7 @@ pub fn decodeHfCoefficients(allocator: std.mem.Allocator, br: *BitReader, params
                 for (order[num_blocks..], 0..) |coord, idx| {
                     const nz = (non_zeros - 1) >> num_blocks_log;
                     const coeff_ctx = (coeff_num_nonzero_context[nz] + coeff_freq_context[idx >> num_blocks_log]) * 2 + is_prev_nonzero;
-                    if (coeff_ctx >= coeff_clusters.len) return Error.InvalidData;
+                    if (coeff_ctx >= coeff_clusters.len) return error.InvalidData;
                     const ucoeff = try reader.readClustered(allocator, br, coeff_clusters[coeff_ctx], 0);
                     if (ucoeff == 0) {
                         is_prev_nonzero = 0;
@@ -1252,7 +1250,7 @@ const SMOOTH_SCALE_SIDE: f32 = 0.2034514;
 const SMOOTH_SCALE_DIAG: f32 = 0.03348292;
 
 /// Adaptive smoothing of the LF image, for images without chroma subsampling.
-pub fn adaptiveLfSmoothing(allocator: std.mem.Allocator, planes: [3]*FloatPlane, lf_scale: [3]f32) Error!void {
+pub fn adaptiveLfSmoothing(allocator: std.mem.Allocator, planes: [3]*FloatPlane, lf_scale: [3]f32) !void {
     const width = planes[0].width;
     const height = planes[0].height;
     if (width <= 2 or height <= 2) return;
@@ -1298,7 +1296,7 @@ pub fn adaptiveLfSmoothing(allocator: std.mem.Allocator, planes: [3]*FloatPlane,
 }
 
 /// Adaptive smoothing of the LF image with chroma subsampling.
-pub fn adaptiveLfSmoothingSubsampled(allocator: std.mem.Allocator, width: usize, height: usize, shifts: [3]ChannelShift, planes: [3]*FloatPlane, lf_scale: [3]f32) Error!void {
+pub fn adaptiveLfSmoothingSubsampled(allocator: std.mem.Allocator, width: usize, height: usize, shifts: [3]ChannelShift, planes: [3]*FloatPlane, lf_scale: [3]f32) !void {
     for (planes) |p| {
         if (p.width <= 2 or p.height <= 2) return;
     }

@@ -34,8 +34,6 @@ pub const headers = @import("jxl/headers.zig");
 pub const icc = @import("jxl/icc.zig");
 pub const tables = @import("jxl/tables.zig");
 
-pub const Error = Image.ReadError;
-
 /// First two bytes of a bare codestream.
 pub const CODESTREAM_SIGNATURE = [_]u8{ 0xff, 0x0a };
 /// The signature box that starts a container file.
@@ -97,23 +95,23 @@ const BoxIterator = struct {
     data: []const u8,
     pos: usize = 0,
 
-    fn next(self: *BoxIterator) Error!?Box {
+    fn next(self: *BoxIterator) !?Box {
         if (self.pos >= self.data.len) return null;
         const remaining = self.data[self.pos..];
-        if (remaining.len < BOX_HEADER_SIZE) return Error.InvalidData;
+        if (remaining.len < BOX_HEADER_SIZE) return error.InvalidData;
 
         var header_size: usize = BOX_HEADER_SIZE;
         var box_size: u64 = std.mem.readInt(u32, remaining[0..4], .big);
         if (box_size == 1) {
             // Extended size.
-            if (remaining.len < EXTENDED_BOX_HEADER_SIZE) return Error.InvalidData;
+            if (remaining.len < EXTENDED_BOX_HEADER_SIZE) return error.InvalidData;
             box_size = std.mem.readInt(u64, remaining[8..16], .big);
             header_size = EXTENDED_BOX_HEADER_SIZE;
         } else if (box_size == 0) {
             // The box extends to the end of the file.
             box_size = remaining.len;
         }
-        if (box_size < header_size or box_size > remaining.len) return Error.InvalidData;
+        if (box_size < header_size or box_size > remaining.len) return error.InvalidData;
 
         const payload = remaining[header_size..@intCast(box_size)];
         self.pos += @intCast(box_size);
@@ -136,11 +134,11 @@ pub const Container = struct {
     /// A JPEG reconstruction box is present (its content is not used).
     has_jpeg_reconstruction: bool = false,
 
-    pub fn parse(allocator: std.mem.Allocator, data: []const u8) Error!Container {
+    pub fn parse(allocator: std.mem.Allocator, data: []const u8) Image.ReadError!Container {
         if (std.mem.startsWith(u8, data, &CODESTREAM_SIGNATURE)) {
             return .{ .codestream = data };
         }
-        if (!std.mem.startsWith(u8, data, &CONTAINER_SIGNATURE)) return Error.InvalidData;
+        if (!std.mem.startsWith(u8, data, &CONTAINER_SIGNATURE)) return error.InvalidData;
 
         var container = Container{ .codestream = &.{} };
         var partial: std.ArrayList(u8) = .empty;
@@ -153,23 +151,23 @@ pub const Container = struct {
         while (try boxes.next()) |box| {
             switch (box.type) {
                 .codestream => {
-                    if (have_codestream or next_partial_index != 0) return Error.InvalidData;
+                    if (have_codestream or next_partial_index != 0) return error.InvalidData;
                     container.codestream = box.payload;
                     have_codestream = true;
                 },
                 .partial_codestream => {
-                    if (have_codestream or partial_finished or box.payload.len < 4) return Error.InvalidData;
+                    if (have_codestream or partial_finished or box.payload.len < 4) return error.InvalidData;
                     const index = std.mem.readInt(u32, box.payload[0..4], .big);
-                    if ((index & 0x7fff_ffff) != next_partial_index) return Error.InvalidData;
+                    if ((index & 0x7fff_ffff) != next_partial_index) return error.InvalidData;
                     next_partial_index += 1;
                     partial_finished = (index & 0x8000_0000) != 0;
                     try partial.appendSlice(allocator, box.payload[4..]);
                 },
                 .exif => {
                     // The payload starts with the offset of the TIFF header.
-                    if (box.payload.len < 4) return Error.InvalidData;
+                    if (box.payload.len < 4) return error.InvalidData;
                     const offset = std.mem.readInt(u32, box.payload[0..4], .big);
-                    if (offset > box.payload.len - 4) return Error.InvalidData;
+                    if (offset > box.payload.len - 4) return error.InvalidData;
                     container.exif = box.payload[4 + offset ..];
                 },
                 .xml => container.xml = box.payload,
@@ -180,7 +178,7 @@ pub const Container = struct {
         }
 
         if (!have_codestream) {
-            if (next_partial_index == 0) return Error.InvalidData;
+            if (next_partial_index == 0) return error.InvalidData;
             container.codestream = try partial.toOwnedSlice(allocator);
             container.owns_codestream = true;
         }
@@ -235,14 +233,14 @@ pub const Decoder = struct {
     output_encoding: ?headers.ColorEncoding,
     par: parallel.Parallel,
 
-    pub fn init(allocator: std.mem.Allocator, data: []const u8, options: Options) Error!Decoder {
+    pub fn init(allocator: std.mem.Allocator, data: []const u8, options: Options) Image.ReadError!Decoder {
         var container = try Container.parse(allocator, data);
         errdefer container.deinit(allocator);
 
         var br = bit_reader.BitReader.init(container.codestream);
         var header = try headers.ImageHeader.read(allocator, &br);
         errdefer header.deinit(allocator);
-        if (@as(u64, header.size.width) * header.size.height > options.max_pixels) return Error.InvalidData;
+        if (@as(u64, header.size.width) * header.size.height > options.max_pixels) return error.InvalidData;
 
         var icc_profile: ?[]u8 = null;
         errdefer if (icc_profile) |p| allocator.free(p);
@@ -362,7 +360,7 @@ pub const Decoder = struct {
     /// Decodes the image into float channels, one `FrameImage` per displayed
     /// frame, without applying the orientation. Colour channels come first,
     /// then every extra channel of the image header.
-    pub fn decodeFrames(self: *Decoder) Error![]render.FrameImage {
+    pub fn decodeFrames(self: *Decoder) Image.ReadError![]render.FrameImage {
         const allocator = self.allocator;
         var br = bit_reader.BitReader.init(self.container.codestream);
         try br.skipBits(self.frames_offset * 8);
@@ -428,12 +426,12 @@ pub const Decoder = struct {
             }
             if (header.is_last) break;
         }
-        if (frames.items.len == 0) return Error.InvalidData;
+        if (frames.items.len == 0) return error.InvalidData;
         return frames.toOwnedSlice(allocator);
     }
 
     /// Decodes the sections of a frame and renders it at its own size.
-    fn renderFrame(self: *Decoder, current: *const frame.Frame, references: *const ReferenceSlots, lf_frames: *const ReferenceSlots, visible_frames: usize, invisible_frames: usize) Error!render.RenderedFrame {
+    fn renderFrame(self: *Decoder, current: *const frame.Frame, references: *const ReferenceSlots, lf_frames: *const ReferenceSlots, visible_frames: usize, invisible_frames: usize) !render.RenderedFrame {
         const allocator = self.allocator;
         const meta = &self.header.metadata;
         const header = &current.header;
@@ -456,8 +454,8 @@ pub const Decoder = struct {
 
         var lf_views: ?[3]grid.View(f32) = null;
         if (header.flags.use_lf_frame) {
-            const lf_frame: *const render.RenderedFrame = if (lf_frames[header.lf_level]) |*f| f else return Error.InvalidData;
-            if (lf_frame.num_color != 3 or lf_frame.ct_done) return Error.InvalidData;
+            const lf_frame: *const render.RenderedFrame = if (lf_frames[header.lf_level]) |*f| f else return error.InvalidData;
+            if (lf_frame.num_color != 3 or lf_frame.ct_done) return error.InvalidData;
             lf_views = .{ lf_frame.channels[0].view(), lf_frame.channels[1].view(), lf_frame.channels[2].view() };
         }
         var decoded = try frame.decodeVarDct(current, allocator, &self.header, lf_views, self.par);
@@ -491,7 +489,7 @@ pub const Decoder = struct {
 
     /// Decodes every frame of the image into zigimg pixels. Animations get
     /// one entry per displayed frame, the first one shared with `pixels`.
-    pub fn decode(self: *Decoder) Error!Image {
+    pub fn decode(self: *Decoder) Image.ReadError!Image {
         const allocator = self.allocator;
         const frames = try self.decodeFrames();
         defer self.freeFrames(frames);
@@ -575,7 +573,7 @@ test "container with partial codestream boxes" {
 test "container rejects out-of-order partial codestreams" {
     const data = CONTAINER_SIGNATURE ++
         [_]u8{ 0, 0, 0, 14, 'j', 'x', 'l', 'p', 0x80, 0, 0, 1, 0xff, 0x0a };
-    try std.testing.expectError(Error.InvalidData, Container.parse(std.testing.allocator, &data));
+    try std.testing.expectError(error.InvalidData, Container.parse(std.testing.allocator, &data));
 }
 
 test {

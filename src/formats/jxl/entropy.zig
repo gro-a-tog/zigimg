@@ -16,8 +16,6 @@ const bit_reader = @import("bit_reader.zig");
 const BitReader = bit_reader.BitReader;
 const U32 = bit_reader.U32;
 
-pub const Error = Image.ReadError;
-
 const MAX_PREFIX_BITS = 15;
 const MAX_TOPLEVEL_BITS = 10;
 const ANS_LOG_TABLE_SIZE = 12;
@@ -35,16 +33,16 @@ pub const HybridUintConfig = struct {
     msb_in_token: u32,
     lsb_in_token: u32,
 
-    fn read(br: *BitReader, log_alphabet_size: u32) Error!HybridUintConfig {
+    fn read(br: *BitReader, log_alphabet_size: u32) !HybridUintConfig {
         const split_exponent = try br.readBits(ceilLog2Plus1(log_alphabet_size));
         var msb_in_token: u32 = 0;
         var lsb_in_token: u32 = 0;
         if (split_exponent != log_alphabet_size) {
             msb_in_token = try br.readBits(ceilLog2Plus1(split_exponent));
-            if (msb_in_token > split_exponent) return Error.InvalidData;
+            if (msb_in_token > split_exponent) return error.InvalidData;
             lsb_in_token = try br.readBits(ceilLog2Plus1(split_exponent - msb_in_token));
         }
-        if (lsb_in_token + msb_in_token > split_exponent) return Error.InvalidData;
+        if (lsb_in_token + msb_in_token > split_exponent) return error.InvalidData;
         return .{
             .split_exponent = split_exponent,
             .split = @as(u32, 1) << @intCast(split_exponent),
@@ -54,7 +52,7 @@ pub const HybridUintConfig = struct {
     }
 
     /// Expands a decoded token into an integer, reading the extra bits.
-    inline fn readValue(self: HybridUintConfig, br: *BitReader, token: u32) Error!u32 {
+    inline fn readValue(self: HybridUintConfig, br: *BitReader, token: u32) !u32 {
         if (token < self.split) return token;
 
         const in_token = self.msb_in_token + self.lsb_in_token;
@@ -98,19 +96,19 @@ const PrefixCode = struct {
         self.* = undefined;
     }
 
-    fn initSingleSymbol(allocator: std.mem.Allocator, symbol: u16) Error!PrefixCode {
+    fn initSingleSymbol(allocator: std.mem.Allocator, symbol: u16) !PrefixCode {
         const toplevel = try allocator.alloc(Entry, 1);
         toplevel[0] = .{ .symbol_or_offset = symbol };
         return .{ .toplevel_bits = 0, .toplevel_mask = 0, .toplevel = toplevel, .second_level = &.{} };
     }
 
     /// Builds the lookup tables from canonical code lengths.
-    fn initCodeLengths(allocator: std.mem.Allocator, code_lengths: []const u8) Error!PrefixCode {
+    fn initCodeLengths(allocator: std.mem.Allocator, code_lengths: []const u8) !PrefixCode {
         // Symbols grouped by code length, each length in a contiguous run.
         var count_per_length: [MAX_PREFIX_BITS + 1]u32 = @splat(0);
         var max_length: usize = 0;
         for (code_lengths) |len| {
-            if (len > MAX_PREFIX_BITS) return Error.InvalidData;
+            if (len > MAX_PREFIX_BITS) return error.InvalidData;
             if (len > 0) {
                 count_per_length[len] += 1;
                 max_length = @max(max_length, len);
@@ -144,7 +142,7 @@ const PrefixCode = struct {
             for (symsForLength.get(sorted, &offsets, len)) |sym| {
                 const entry = Entry{ .bits_or_mask = @intCast(len), .symbol_or_offset = sym };
                 const count = @as(usize, 1) << shifts;
-                if (current_bits + count > entries.len) return Error.InvalidData;
+                if (current_bits + count > entries.len) return error.InvalidData;
                 @memset(entries[current_bits..][0..count], entry);
                 current_bits += @intCast(count);
             }
@@ -176,7 +174,7 @@ const PrefixCode = struct {
                 for (syms) |sym| {
                     try chunk.append(allocator, .{ .bits_or_mask = @intCast(len), .symbol_or_offset = sym });
                     if (chunk.items.len == chunk_size) {
-                        if (current_bits >= entries.len) return Error.InvalidData;
+                        if (current_bits >= entries.len) return error.InvalidData;
                         entries[current_bits] = .{
                             .nested = true,
                             .bits_or_mask = @intCast(chunk_size - 1),
@@ -190,10 +188,10 @@ const PrefixCode = struct {
                 try remaining.appendSlice(allocator, chunk.items);
                 remaining_bits = chunk_size_bits;
             }
-            if (remaining.items.len > 0) return Error.InvalidData;
+            if (remaining.items.len > 0) return error.InvalidData;
         }
 
-        if (current_bits != entries.len) return Error.InvalidData;
+        if (current_bits != entries.len) return error.InvalidData;
 
         var toplevel: std.ArrayList(Entry) = .empty;
         errdefer toplevel.deinit(allocator);
@@ -207,7 +205,7 @@ const PrefixCode = struct {
     }
 
     /// Appends `entries` in bit-reversed index order (codes are read LSB first).
-    fn appendReversed(allocator: std.mem.Allocator, out: *std.ArrayList(Entry), entries: []const Entry) Error!void {
+    fn appendReversed(allocator: std.mem.Allocator, out: *std.ArrayList(Entry), entries: []const Entry) !void {
         std.debug.assert(std.math.isPowerOfTwo(entries.len));
         const bits: u6 = @intCast(@ctz(entries.len));
         try out.ensureUnusedCapacity(allocator, entries.len);
@@ -217,16 +215,16 @@ const PrefixCode = struct {
         }
     }
 
-    fn read(allocator: std.mem.Allocator, br: *BitReader, alphabet_size: u32) Error!PrefixCode {
+    fn read(allocator: std.mem.Allocator, br: *BitReader, alphabet_size: u32) !PrefixCode {
         if (alphabet_size == 1) return initSingleSymbol(allocator, 0);
-        if (alphabet_size > (1 << MAX_PREFIX_BITS)) return Error.InvalidData;
+        if (alphabet_size > (1 << MAX_PREFIX_BITS)) return error.InvalidData;
 
         const hskip = try br.readBits(2);
         if (hskip == 1) return readSimple(allocator, br, alphabet_size);
         return readComplex(allocator, br, alphabet_size, hskip);
     }
 
-    fn readSimple(allocator: std.mem.Allocator, br: *BitReader, alphabet_size: u32) Error!PrefixCode {
+    fn readSimple(allocator: std.mem.Allocator, br: *BitReader, alphabet_size: u32) !PrefixCode {
         const alphabet_bits = ceilLog2Plus1(alphabet_size - 1);
         const nsym = 1 + try br.readBits(2);
         var syms: [4]u32 = @splat(0);
@@ -234,7 +232,7 @@ const PrefixCode = struct {
         switch (nsym) {
             1 => {
                 const sym = try br.readBits(alphabet_bits);
-                if (sym >= alphabet_size) return Error.InvalidData;
+                if (sym >= alphabet_size) return error.InvalidData;
                 return initSingleSymbol(allocator, @intCast(sym));
             },
             2 => {
@@ -260,13 +258,13 @@ const PrefixCode = struct {
         defer allocator.free(code_lengths);
         @memset(code_lengths, 0);
         for (syms[0..nsym], lens[0..nsym]) |sym, len| {
-            if (sym >= alphabet_size or code_lengths[sym] != 0) return Error.InvalidData;
+            if (sym >= alphabet_size or code_lengths[sym] != 0) return error.InvalidData;
             code_lengths[sym] = len;
         }
         return initCodeLengths(allocator, code_lengths);
     }
 
-    fn readComplex(allocator: std.mem.Allocator, br: *BitReader, alphabet_size: u32, hskip: u32) Error!PrefixCode {
+    fn readComplex(allocator: std.mem.Allocator, br: *BitReader, alphabet_size: u32, hskip: u32) !PrefixCode {
         const code_length_order = [18]u8{ 1, 2, 3, 4, 0, 5, 17, 6, 16, 7, 8, 9, 10, 11, 12, 13, 14, 15 };
         var code_length_code_lengths: [18]u8 = @splat(0);
         var bit_acc: u32 = 0;
@@ -289,14 +287,14 @@ const PrefixCode = struct {
                 nonzero_sym = idx;
                 bit_acc += @as(u32, 32) >> @intCast(len);
                 if (bit_acc == 32) break;
-                if (bit_acc > 32) return Error.InvalidData;
+                if (bit_acc > 32) return error.InvalidData;
             }
         }
 
         var code_length_code = if (nonzero_count == 1)
             try initSingleSymbol(allocator, nonzero_sym)
         else if (bit_acc != 32)
-            return Error.InvalidData
+            return error.InvalidData
         else
             try initCodeLengths(allocator, &code_length_code_lengths);
         defer code_length_code.deinit(allocator);
@@ -347,22 +345,22 @@ const PrefixCode = struct {
                         len.* = 0;
                         repeat_count -= 1;
                     },
-                    else => return Error.InvalidData,
+                    else => return error.InvalidData,
                 }
                 prev_sym = sym;
             }
 
             if (len.* != 0) {
                 total += @as(u32, 1) << @intCast(MAX_PREFIX_BITS - @as(u32, len.*));
-                if (total > (1 << MAX_PREFIX_BITS)) return Error.InvalidData;
+                if (total > (1 << MAX_PREFIX_BITS)) return error.InvalidData;
                 if (total == (1 << MAX_PREFIX_BITS) and repeat_count == 0) break;
             }
         }
-        if (total != (1 << MAX_PREFIX_BITS) or repeat_count > 0) return Error.InvalidData;
+        if (total != (1 << MAX_PREFIX_BITS) or repeat_count > 0) return error.InvalidData;
         return initCodeLengths(allocator, code_lengths);
     }
 
-    inline fn readSymbol(self: *const PrefixCode, br: *BitReader) Error!u32 {
+    inline fn readSymbol(self: *const PrefixCode, br: *BitReader) !u32 {
         const peeked = br.peekBits(MAX_PREFIX_BITS);
         const top = self.toplevel[peeked & self.toplevel_mask];
         if (top.nested) {
@@ -407,7 +405,7 @@ const AnsHistogram = struct {
         self.* = undefined;
     }
 
-    fn read(allocator: std.mem.Allocator, br: *BitReader, log_alphabet_size: u32) Error!AnsHistogram {
+    fn read(allocator: std.mem.Allocator, br: *BitReader, log_alphabet_size: u32) !AnsHistogram {
         std.debug.assert(log_alphabet_size >= 5 and log_alphabet_size <= 8);
         const table_size = @as(usize, 1) << @intCast(log_alphabet_size);
         const log_bucket_size = ANS_LOG_TABLE_SIZE - log_alphabet_size;
@@ -423,9 +421,9 @@ const AnsHistogram = struct {
                 // Two symbols.
                 const v0 = try readU8(br);
                 const v1 = try readU8(br);
-                if (v0 == v1) return Error.InvalidData;
+                if (v0 == v1) return error.InvalidData;
                 alphabet_size = @as(usize, @max(v0, v1)) + 1;
-                if (alphabet_size > table_size) return Error.InvalidData;
+                if (alphabet_size > table_size) return error.InvalidData;
                 const prob: u16 = @intCast(try br.readBits(12));
                 dist[v0] = prob;
                 dist[v1] = ANS_TABLE_SIZE - prob;
@@ -433,13 +431,13 @@ const AnsHistogram = struct {
                 // One symbol.
                 const val = try readU8(br);
                 alphabet_size = @as(usize, val) + 1;
-                if (alphabet_size > table_size) return Error.InvalidData;
+                if (alphabet_size > table_size) return error.InvalidData;
                 dist[val] = ANS_TABLE_SIZE;
             }
         } else if (try br.readBool()) {
             // Evenly distributed.
             alphabet_size = @as(usize, try readU8(br)) + 1;
-            if (alphabet_size > table_size) return Error.InvalidData;
+            if (alphabet_size > table_size) return error.InvalidData;
             const base: u16 = @intCast(ANS_TABLE_SIZE / alphabet_size);
             const leftover = ANS_TABLE_SIZE % alphabet_size;
             @memset(dist[0..leftover], base + 1);
@@ -481,19 +479,19 @@ const AnsHistogram = struct {
         };
     }
 
-    fn readU8(br: *BitReader) Error!u8 {
+    fn readU8(br: *BitReader) !u8 {
         if (!try br.readBool()) return 0;
         const n = try br.readBits(3);
         return @intCast((@as(u32, 1) << @intCast(n)) + try br.readBits(n));
     }
 
-    fn readCompressedDistribution(allocator: std.mem.Allocator, br: *BitReader, dist: []u16, table_size: usize, alphabet_size_out: *usize) Error!void {
+    fn readCompressedDistribution(allocator: std.mem.Allocator, br: *BitReader, dist: []u16, table_size: usize, alphabet_size_out: *usize) !void {
         var len: u32 = 0;
         while (len < 3 and try br.readBool()) len += 1;
         const shift: i32 = @intCast(try br.readBits(len) + (@as(u32, 1) << @intCast(len)) - 1);
-        if (shift > 13) return Error.InvalidData;
+        if (shift > 13) return error.InvalidData;
         const alphabet_size = @as(usize, try readU8(br)) + 3;
-        if (alphabet_size > table_size) return Error.InvalidData;
+        if (alphabet_size > table_size) return error.InvalidData;
         alphabet_size_out.* = alphabet_size;
 
         // Ranges of symbols that repeat the previous distribution value.
@@ -508,7 +506,7 @@ const AnsHistogram = struct {
             dist[idx] = try readLogPrefix(br);
             if (dist[idx] == 13) {
                 const repeat_count = @as(usize, try readU8(br)) + 4;
-                if (idx + repeat_count > alphabet_size) return Error.InvalidData;
+                if (idx + repeat_count > alphabet_size) return error.InvalidData;
                 try repeat_ranges.append(allocator, .{ .start = idx, .end = idx + repeat_count });
                 idx += repeat_count;
                 continue;
@@ -519,8 +517,8 @@ const AnsHistogram = struct {
             }
             idx += 1;
         }
-        const omit = omit_pos orelse return Error.InvalidData;
-        if (omit + 1 < dist.len and dist[omit + 1] == 13) return Error.InvalidData;
+        const omit = omit_pos orelse return error.InvalidData;
+        if (omit + 1 < dist.len and dist[omit + 1] == 13) return error.InvalidData;
 
         var range_idx: usize = 0;
         var acc: u32 = 0;
@@ -532,7 +530,7 @@ const AnsHistogram = struct {
                 } else {
                     code.* = prev_dist;
                     acc += code.*;
-                    if (acc > ANS_TABLE_SIZE) return Error.InvalidData;
+                    if (acc > ANS_TABLE_SIZE) return error.InvalidData;
                     continue;
                 }
             }
@@ -551,12 +549,12 @@ const AnsHistogram = struct {
             }
             prev_dist = code.*;
             acc += code.*;
-            if (acc > ANS_TABLE_SIZE) return Error.InvalidData;
+            if (acc > ANS_TABLE_SIZE) return error.InvalidData;
         }
         dist[omit] = @intCast(ANS_TABLE_SIZE - acc);
     }
 
-    fn readLogPrefix(br: *BitReader) Error!u16 {
+    fn readLogPrefix(br: *BitReader) !u16 {
         return switch (try br.readBits(3)) {
             0 => 10,
             1 => blk: {
@@ -575,7 +573,7 @@ const AnsHistogram = struct {
         };
     }
 
-    fn buildAliasTable(allocator: std.mem.Allocator, buckets: []Bucket, dist: []const u16, alphabet_size: usize, bucket_size: u16) Error!void {
+    fn buildAliasTable(allocator: std.mem.Allocator, buckets: []Bucket, dist: []const u16, alphabet_size: usize, bucket_size: u16) !void {
         const Working = struct { dist: u16, alias_symbol: u16, alias_offset: u16, alias_cutoff: u16 };
         const work = try allocator.alloc(Working, dist.len);
         defer allocator.free(work);
@@ -631,7 +629,7 @@ const AnsHistogram = struct {
         }
     }
 
-    inline fn readSymbol(self: *const AnsHistogram, br: *BitReader, state: *u32) Error!u32 {
+    inline fn readSymbol(self: *const AnsHistogram, br: *BitReader, state: *u32) !u32 {
         const idx = state.* & (ANS_TABLE_SIZE - 1);
         const i = idx >> @intCast(self.log_bucket_size);
         const pos = idx & self.bucket_mask;
@@ -675,7 +673,7 @@ pub const Histograms = struct {
     },
 
     /// Reads the histograms for `num_dist` contexts.
-    pub fn read(allocator: std.mem.Allocator, br: *BitReader, num_dist: u32) Error!Histograms {
+    pub fn read(allocator: std.mem.Allocator, br: *BitReader, num_dist: u32) !Histograms {
         const lz77_enabled = try br.readBool();
         var lz77: ?Lz77Config = null;
         if (lz77_enabled) {
@@ -688,7 +686,7 @@ pub const Histograms = struct {
         return readInner(allocator, br, if (lz77_enabled) num_dist + 1 else num_dist, lz77);
     }
 
-    fn readInner(allocator: std.mem.Allocator, br: *BitReader, num_dist: u32, lz77: ?Lz77Config) Error!Histograms {
+    fn readInner(allocator: std.mem.Allocator, br: *BitReader, num_dist: u32, lz77: ?Lz77Config) !Histograms {
         const clusters = try readClusters(allocator, br, num_dist);
         errdefer allocator.free(clusters);
         var num_clusters: usize = 0;
@@ -717,7 +715,7 @@ pub const Histograms = struct {
                 if (try br.readBool()) {
                     const n = try br.readBits(4);
                     count.* = 1 + (@as(u32, 1) << @intCast(n)) + try br.readBits(n);
-                    if (count.* > (1 << 15)) return Error.InvalidData;
+                    if (count.* > (1 << 15)) return error.InvalidData;
                 }
             }
             const codes = try allocator.alloc(PrefixCode, num_clusters);
@@ -794,7 +792,7 @@ pub const Histograms = struct {
 };
 
 /// Reads the context clustering: the cluster index of every context.
-pub fn readClusters(allocator: std.mem.Allocator, br: *BitReader, num_dist: u32) Error![]u8 {
+pub fn readClusters(allocator: std.mem.Allocator, br: *BitReader, num_dist: u32) Image.ReadError![]u8 {
     const clusters = try allocator.alloc(u8, num_dist);
     errdefer allocator.free(clusters);
     if (num_dist == 1) {
@@ -818,7 +816,7 @@ pub fn readClusters(allocator: std.mem.Allocator, br: *BitReader, num_dist: u32)
         try reader.begin(br);
         for (clusters) |*cluster| {
             const value = try reader.read(allocator, br, 0);
-            if (value > 255) return Error.InvalidData;
+            if (value > 255) return error.InvalidData;
             cluster.* = @intCast(value);
         }
         try reader.finalize();
@@ -844,13 +842,13 @@ pub fn readClusters(allocator: std.mem.Allocator, br: *BitReader, num_dist: u32)
         max_cluster = @max(max_cluster, cluster);
     }
     for (used[0 .. max_cluster + 1]) |u| {
-        if (!u) return Error.InvalidData;
+        if (!u) return error.InvalidData;
     }
     return clusters;
 }
 
-fn readHistogramsNoLz77(allocator: std.mem.Allocator, br: *BitReader, num_dist: u32) Error!Histograms {
-    if (try br.readBool()) return Error.InvalidData;
+fn readHistogramsNoLz77(allocator: std.mem.Allocator, br: *BitReader, num_dist: u32) !Histograms {
+    if (try br.readBool()) return error.InvalidData;
     return Histograms.readInner(allocator, br, num_dist, null);
 }
 
@@ -881,7 +879,7 @@ pub const SymbolReader = struct {
     }
 
     /// Reads the initial ANS state. Optional: the first read does it too.
-    pub fn begin(self: *SymbolReader, br: *BitReader) Error!void {
+    pub fn begin(self: *SymbolReader, br: *BitReader) !void {
         if (self.histograms.usesAns()) {
             self.ans_state = try br.readBits(32);
             self.ans_initial = false;
@@ -889,9 +887,9 @@ pub const SymbolReader = struct {
     }
 
     /// Checks the final ANS state of the stream.
-    pub fn finalize(self: *const SymbolReader) Error!void {
+    pub fn finalize(self: *const SymbolReader) !void {
         if (self.histograms.usesAns() and !self.ans_initial and self.ans_state != ANS_INITIAL_STATE) {
-            return Error.InvalidData;
+            return error.InvalidData;
         }
     }
 
@@ -899,7 +897,7 @@ pub const SymbolReader = struct {
         return self.histograms.clusters[ctx];
     }
 
-    inline fn readSymbol(self: *SymbolReader, br: *BitReader, cluster: u8) Error!u32 {
+    inline fn readSymbol(self: *SymbolReader, br: *BitReader, cluster: u8) !u32 {
         switch (self.histograms.code) {
             .prefix => |codes| return codes[cluster].readSymbol(br),
             .ans => |dists| {
@@ -913,18 +911,18 @@ pub const SymbolReader = struct {
     }
 
     /// Reads an integer in context `ctx`.
-    pub inline fn read(self: *SymbolReader, allocator: std.mem.Allocator, br: *BitReader, ctx: u32) Error!u32 {
+    pub inline fn read(self: *SymbolReader, allocator: std.mem.Allocator, br: *BitReader, ctx: u32) !u32 {
         return self.readWithMultiplier(allocator, br, ctx, 0);
     }
 
     /// Reads an integer in context `ctx`, with the LZ77 distance multiplier
     /// used by Modular channels.
-    pub inline fn readWithMultiplier(self: *SymbolReader, allocator: std.mem.Allocator, br: *BitReader, ctx: u32, dist_multiplier: u32) Error!u32 {
+    pub inline fn readWithMultiplier(self: *SymbolReader, allocator: std.mem.Allocator, br: *BitReader, ctx: u32, dist_multiplier: u32) !u32 {
         return self.readClustered(allocator, br, self.histograms.clusters[ctx], dist_multiplier);
     }
 
     /// Reads an integer from cluster `cluster` directly.
-    pub inline fn readClustered(self: *SymbolReader, allocator: std.mem.Allocator, br: *BitReader, cluster: u8, dist_multiplier: u32) Error!u32 {
+    pub inline fn readClustered(self: *SymbolReader, allocator: std.mem.Allocator, br: *BitReader, cluster: u8, dist_multiplier: u32) !u32 {
         if (self.histograms.lz77 != null) {
             return self.readClusteredLz77(allocator, br, cluster, dist_multiplier);
         }
@@ -932,7 +930,7 @@ pub const SymbolReader = struct {
         return self.histograms.configs[cluster].readValue(br, token);
     }
 
-    fn readClusteredLz77(self: *SymbolReader, allocator: std.mem.Allocator, br: *BitReader, cluster: u8, dist_multiplier: u32) Error!u32 {
+    fn readClusteredLz77(self: *SymbolReader, allocator: std.mem.Allocator, br: *BitReader, cluster: u8, dist_multiplier: u32) !u32 {
         const lz77 = self.histograms.lz77.?;
         const state = &self.lz77;
         var value: u32 = undefined;
@@ -944,11 +942,11 @@ pub const SymbolReader = struct {
         } else {
             const token = try self.readSymbol(br, cluster);
             if (token >= lz77.min_symbol) {
-                if (state.num_decoded == 0) return Error.InvalidData;
+                if (state.num_decoded == 0) return error.InvalidData;
                 const dist_cluster = self.histograms.lz77DistanceCluster();
 
                 const length = try lz77.length_config.readValue(br, token - lz77.min_symbol);
-                state.num_to_copy = std.math.add(u32, length, lz77.min_length) catch return Error.InvalidData;
+                state.num_to_copy = std.math.add(u32, length, lz77.min_length) catch return error.InvalidData;
 
                 const dist_token = try self.readSymbol(br, dist_cluster);
                 var distance = try self.histograms.configs[dist_cluster].readValue(br, dist_token);
@@ -993,7 +991,7 @@ pub const SymbolReader = struct {
     }
 
     /// Reads a token in RLE mode: a value, or a repeat count of the previous value.
-    pub inline fn readRle(self: *SymbolReader, br: *BitReader, cluster: u8, mode: RleMode) Error!RleToken {
+    pub inline fn readRle(self: *SymbolReader, br: *BitReader, cluster: u8, mode: RleMode) !RleToken {
         const token = try self.readSymbol(br, cluster);
         if (token >= mode.min_symbol) {
             return .{ .repeat = try mode.length_config.readValue(br, token - mode.min_symbol) + mode.min_length };
@@ -1034,16 +1032,16 @@ const special_distances = [120][2]i8{
 
 /// Reads a permutation of `size` elements whose first `skip` elements are
 /// fixed, encoded as Lehmer code.
-pub fn readPermutation(allocator: std.mem.Allocator, br: *BitReader, reader: *SymbolReader, size: u32, skip: u32) Error![]u32 {
+pub fn readPermutation(allocator: std.mem.Allocator, br: *BitReader, reader: *SymbolReader, size: u32, skip: u32) ![]u32 {
     const end = try reader.read(allocator, br, permutationContext(size));
-    if (end > size - skip) return Error.InvalidData;
+    if (end > size - skip) return error.InvalidData;
 
     const lehmer = try allocator.alloc(u32, end);
     defer allocator.free(lehmer);
     var prev: u32 = 0;
     for (lehmer, 0..) |*value, idx| {
         value.* = try reader.read(allocator, br, permutationContext(prev));
-        if (value.* >= size - skip - @as(u32, @intCast(idx))) return Error.InvalidData;
+        if (value.* >= size - skip - @as(u32, @intCast(idx))) return error.InvalidData;
         prev = value.*;
     }
 

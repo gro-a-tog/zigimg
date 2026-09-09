@@ -12,7 +12,6 @@ const grid = @import("grid.zig");
 
 const BitReader = bit_reader.BitReader;
 
-pub const Error = Image.ReadError;
 pub const Grid = grid.View(i32);
 
 /// Number of properties that do not depend on previous channels.
@@ -32,7 +31,7 @@ pub const WpHeader = struct {
     w2: u32 = 12,
     w3: u32 = 12,
 
-    pub fn read(br: *BitReader) Error!WpHeader {
+    pub fn read(br: *BitReader) !WpHeader {
         const default_wp = try br.readBool();
         if (default_wp) return .{};
         return .{
@@ -67,8 +66,8 @@ pub const Predictor = enum(u8) {
     avg_north_north_east = 12,
     avg_all = 13,
 
-    pub fn fromInt(value: u32) Error!Predictor {
-        if (value > 13) return Error.InvalidData;
+    pub fn fromInt(value: u32) !Predictor {
+        if (value > 13) return error.InvalidData;
         return @fromBackingInt(@as(u8, @intCast(value)));
     }
 };
@@ -111,7 +110,7 @@ pub const SelfCorrecting = struct {
 
     /// A predictor with its own error rows, for decoders that walk the
     /// samples themselves.
-    pub fn init(allocator: std.mem.Allocator, width: u32, wp: WpHeader) Error!SelfCorrecting {
+    pub fn init(allocator: std.mem.Allocator, width: u32, wp: WpHeader) !SelfCorrecting {
         const true_err_row = try allocator.alloc(i32, width);
         errdefer allocator.free(true_err_row);
         const subpred_err_row = try allocator.alloc([4]u32, width);
@@ -259,7 +258,7 @@ pub const PredictorState = struct {
     }
 
     /// Prepares for a channel of `width` samples.
-    pub fn reset(self: *PredictorState, allocator: std.mem.Allocator, width: u32, prev_channels: []const Grid, wp: ?*const WpHeader) Error!void {
+    pub fn reset(self: *PredictorState, allocator: std.mem.Allocator, width: u32, prev_channels: []const Grid, wp: ?*const WpHeader) !void {
         if (self.prev_row.len < width) {
             allocator.free(self.prev_row);
             allocator.free(self.curr_row);

@@ -21,25 +21,23 @@ const TransformedGrid = modular.TransformedGrid;
 const Predictor = predictor.Predictor;
 const WpHeader = predictor.WpHeader;
 
-pub const Error = Image.ReadError;
-
 pub const Rct = struct {
     begin_c: u32,
     rct_type: u32,
 
-    fn read(br: *BitReader) Error!Rct {
+    fn read(br: *BitReader) !Rct {
         return .{
             .begin_c = try br.readU32(.{ U32.bitsOffset(0, 3), U32.bitsOffset(8, 6), U32.bitsOffset(72, 10), U32.bitsOffset(1096, 13) }),
             .rct_type = try br.readU32(.{ U32.constant(6), U32.bitsOffset(0, 2), U32.bitsOffset(2, 4), U32.bitsOffset(10, 6) }),
         };
     }
 
-    fn checkChannels(self: Rct, channels: *const Channels) Error!void {
+    fn checkChannels(self: Rct, channels: *const Channels) !void {
         const begin: usize = self.begin_c;
-        if (begin + 3 > channels.info.items.len or self.rct_type >= 42) return Error.InvalidData;
+        if (begin + 3 > channels.info.items.len or self.rct_type >= 42) return error.InvalidData;
         const first = channels.info.items[begin];
         for (channels.info.items[begin + 1 .. begin + 3]) |info| {
-            if (info.width != first.width or info.height != first.height) return Error.InvalidData;
+            if (info.width != first.width or info.height != first.height) return error.InvalidData;
         }
     }
 
@@ -118,7 +116,7 @@ pub const Palette = struct {
     d_pred: Predictor,
     wp_header: WpHeader,
 
-    fn read(br: *BitReader, wp_header: *const WpHeader) Error!Palette {
+    fn read(br: *BitReader, wp_header: *const WpHeader) !Palette {
         return .{
             .begin_c = try br.readU32(.{ U32.bitsOffset(0, 3), U32.bitsOffset(8, 6), U32.bitsOffset(72, 10), U32.bitsOffset(1096, 13) }),
             .num_c = try br.readU32(.{ U32.constant(1), U32.constant(3), U32.constant(4), U32.bitsOffset(1, 13) }),
@@ -132,12 +130,12 @@ pub const Palette = struct {
     /// Replaces the `num_c` channels by an index channel and inserts the
     /// palette as meta channel 0. When `grids` is given, the channel views are
     /// rearranged the same way.
-    fn transformChannels(self: Palette, allocator: std.mem.Allocator, channels: *Channels, meta_grids: ?*std.ArrayList(Grid), grids: ?*std.ArrayList(TransformedGrid)) Error!void {
+    fn transformChannels(self: Palette, allocator: std.mem.Allocator, channels: *Channels, meta_grids: ?*std.ArrayList(Grid), grids: ?*std.ArrayList(TransformedGrid)) !void {
         const begin: usize = self.begin_c;
         const end: usize = begin + self.num_c;
-        if (self.num_c == 0 or end > channels.info.items.len) return Error.InvalidData;
+        if (self.num_c == 0 or end > channels.info.items.len) return error.InvalidData;
         if (begin < channels.nb_meta_channels) {
-            if (end > channels.nb_meta_channels) return Error.InvalidData;
+            if (end > channels.nb_meta_channels) return error.InvalidData;
             channels.nb_meta_channels = channels.nb_meta_channels + 2 - self.num_c;
         } else {
             channels.nb_meta_channels += 1;
@@ -145,7 +143,7 @@ pub const Palette = struct {
 
         const first = channels.info.items[begin];
         for (channels.info.items[begin + 1 .. end]) |info| {
-            if (info.width != first.width or info.height != first.height) return Error.InvalidData;
+            if (info.width != first.width or info.height != first.height) return error.InvalidData;
         }
 
         channels.info.replaceRangeAssumeCapacity(begin + 1, end - begin - 1, &.{});
@@ -159,12 +157,12 @@ pub const Palette = struct {
             g.replaceRangeAssumeCapacity(begin + 1, end - begin - 1, &.{});
             try g.items[begin].merge(allocator, members);
 
-            const palette_grid = meta_grids.?.pop() orelse return Error.InvalidData;
+            const palette_grid = meta_grids.?.pop() orelse return error.InvalidData;
             try g.insert(allocator, 0, .{ .leader = palette_grid });
         }
     }
 
-    fn inverse(self: Palette, allocator: std.mem.Allocator, grids: *std.ArrayList(TransformedGrid), bit_depth: u32) Error!void {
+    fn inverse(self: Palette, allocator: std.mem.Allocator, grids: *std.ArrayList(TransformedGrid), bit_depth: u32) !void {
         const begin: usize = self.begin_c;
         const num_c: usize = self.num_c;
 
@@ -185,14 +183,14 @@ pub const Palette = struct {
         }
     }
 
-    fn inverseInner(self: Palette, allocator: std.mem.Allocator, palette: Grid, targets: []Grid, bit_depth: u32) Error!void {
+    fn inverseInner(self: Palette, allocator: std.mem.Allocator, palette: Grid, targets: []Grid, bit_depth: u32) !void {
         const nb_deltas: i32 = @intCast(self.nb_deltas);
         const nb_colors: i32 = @intCast(self.nb_colors);
         const index_grid = targets[0];
         if (index_grid.isEmpty()) return;
         const width = index_grid.width;
         const height = index_grid.height;
-        if (palette.height != targets.len) return Error.InvalidData;
+        if (palette.height != targets.len) return error.InvalidData;
 
         var is_simple = true;
         for (0..height) |y| {
@@ -308,7 +306,7 @@ pub const SqueezeParams = struct {
     begin_c: u32,
     num_c: u32,
 
-    fn read(br: *BitReader) Error!SqueezeParams {
+    fn read(br: *BitReader) !SqueezeParams {
         return .{
             .horizontal = try br.readBool(),
             .in_place = try br.readBool(),
@@ -318,7 +316,7 @@ pub const SqueezeParams = struct {
     }
 
     /// Merges the residual back into the squeezed channel and unsqueezes.
-    fn inverse(self: SqueezeParams, allocator: std.mem.Allocator, par: parallel.Parallel, target: *TransformedGrid, residual: Grid) Error!void {
+    fn inverse(self: SqueezeParams, allocator: std.mem.Allocator, par: parallel.Parallel, target: *TransformedGrid, residual: Grid) !void {
         var merged = target.leader;
         if (self.horizontal) {
             // The residual is stored right of the squeezed samples.
@@ -385,7 +383,7 @@ const HorizontalTask = struct {
     merged: Grid,
     allocator: std.mem.Allocator,
 
-    fn run(t: HorizontalTask, start: usize, end: usize) Error!void {
+    fn run(t: HorizontalTask, start: usize, end: usize) !void {
         const width = t.merged.width;
         const avg_width = (width + 1) / 2;
         const residu_width = width - avg_width;
@@ -451,7 +449,7 @@ const HorizontalTask = struct {
 
 /// Undoes a horizontal squeeze in place: the left half of every row holds
 /// the averages, the right half the residuals.
-fn inverseHorizontal(allocator: std.mem.Allocator, par: parallel.Parallel, merged: Grid) Error!void {
+fn inverseHorizontal(allocator: std.mem.Allocator, par: parallel.Parallel, merged: Grid) !void {
     try par.forStrips(merged.height, rows_per_task, HorizontalTask{ .merged = merged, .allocator = allocator }, HorizontalTask.run);
 }
 
@@ -459,7 +457,7 @@ const VerticalTask = struct {
     merged: Grid,
     allocator: std.mem.Allocator,
 
-    fn run(t: VerticalTask, x0: usize, x1: usize) Error!void {
+    fn run(t: VerticalTask, x0: usize, x1: usize) !void {
         const height = t.merged.height;
         const cols = x1 - x0;
         // Copy of the strip, row-major, since the outputs overwrite the averages.
@@ -494,14 +492,14 @@ inline fn verticalLanes(comptime n: usize, before: []i32, avg: []const i32, next
 
 /// Undoes a vertical squeeze in place: the top half of the rows holds the
 /// averages, the bottom half the residuals.
-fn inverseVertical(allocator: std.mem.Allocator, par: parallel.Parallel, merged: Grid) Error!void {
+fn inverseVertical(allocator: std.mem.Allocator, par: parallel.Parallel, merged: Grid) !void {
     try par.forStrips(merged.width, columns_per_task, VerticalTask{ .merged = merged, .allocator = allocator }, VerticalTask.run);
 }
 
 pub const Squeeze = struct {
     params: []SqueezeParams,
 
-    fn read(allocator: std.mem.Allocator, br: *BitReader) Error!Squeeze {
+    fn read(allocator: std.mem.Allocator, br: *BitReader) !Squeeze {
         const num_sq = try br.readU32(.{ U32.constant(0), U32.bitsOffset(1, 4), U32.bitsOffset(9, 6), U32.bitsOffset(41, 8) });
         const params = try allocator.alloc(SqueezeParams, num_sq);
         errdefer allocator.free(params);
@@ -510,10 +508,10 @@ pub const Squeeze = struct {
     }
 
     /// Fills in the default squeeze steps when none were signalled.
-    fn setDefaultParams(self: *Squeeze, allocator: std.mem.Allocator, channels: *const Channels) Error!void {
+    fn setDefaultParams(self: *Squeeze, allocator: std.mem.Allocator, channels: *const Channels) !void {
         if (self.params.len != 0) return;
         const first = channels.nb_meta_channels;
-        if (first >= channels.info.items.len) return Error.InvalidData;
+        if (first >= channels.info.items.len) return error.InvalidData;
         const first_ch = channels.info.items[first];
         var w = first_ch.width;
         var h = first_ch.height;
@@ -546,13 +544,13 @@ pub const Squeeze = struct {
         self.params = try list.toOwnedSlice(allocator);
     }
 
-    fn transformChannels(self: Squeeze, allocator: std.mem.Allocator, channels: *Channels, grids: ?*std.ArrayList(TransformedGrid)) Error!void {
+    fn transformChannels(self: Squeeze, allocator: std.mem.Allocator, channels: *Channels, grids: ?*std.ArrayList(TransformedGrid)) !void {
         for (self.params) |sp| {
             const begin: usize = sp.begin_c;
             const end: usize = begin + sp.num_c;
-            if (end > channels.info.items.len) return Error.InvalidData;
+            if (end > channels.info.items.len) return error.InvalidData;
             if (begin < channels.nb_meta_channels) {
-                if (!sp.in_place or end > channels.nb_meta_channels) return Error.InvalidData;
+                if (!sp.in_place or end > channels.nb_meta_channels) return error.InvalidData;
                 channels.nb_meta_channels += sp.num_c;
             }
 
@@ -563,8 +561,8 @@ pub const Squeeze = struct {
 
             for (channels.info.items[begin..end], 0..) |*ch, idx| {
                 var residu = ch.*;
-                if (ch.width == 0 or ch.height == 0) return Error.InvalidData;
-                if (ch.hshift > 30 or ch.vshift > 30) return Error.InvalidData;
+                if (ch.width == 0 or ch.height == 0) return error.InvalidData;
+                if (ch.hshift > 30 or ch.vshift > 30) return error.InvalidData;
                 if (sp.horizontal) {
                     const len = ch.width;
                     ch.width = (len + 1) / 2;
@@ -605,7 +603,7 @@ pub const Squeeze = struct {
         }
     }
 
-    fn inverse(self: Squeeze, allocator: std.mem.Allocator, par: parallel.Parallel, grids: *std.ArrayList(TransformedGrid)) Error!void {
+    fn inverse(self: Squeeze, allocator: std.mem.Allocator, par: parallel.Parallel, grids: *std.ArrayList(TransformedGrid)) !void {
         var i = self.params.len;
         while (i > 0) {
             i -= 1;
@@ -631,12 +629,12 @@ pub const TransformInfo = union(enum) {
     palette: Palette,
     squeeze: Squeeze,
 
-    pub fn read(allocator: std.mem.Allocator, br: *BitReader, wp_header: *const WpHeader) Error!TransformInfo {
+    pub fn read(allocator: std.mem.Allocator, br: *BitReader, wp_header: *const WpHeader) !TransformInfo {
         return switch (try br.readBits(2)) {
             0 => .{ .rct = try Rct.read(br) },
             1 => .{ .palette = try Palette.read(br, wp_header) },
             2 => .{ .squeeze = try Squeeze.read(allocator, br) },
-            else => Error.InvalidData,
+            else => error.InvalidData,
         };
     }
 
@@ -650,7 +648,7 @@ pub const TransformInfo = union(enum) {
 
     /// Validates the transform against the channel list and updates the list
     /// the way the transform changes it. Called when a header is read.
-    pub fn prepare(self: *TransformInfo, allocator: std.mem.Allocator, channels: *Channels) Error!void {
+    pub fn prepare(self: *TransformInfo, allocator: std.mem.Allocator, channels: *Channels) !void {
         switch (self.*) {
             .rct => |rct| try rct.checkChannels(channels),
             .palette => |pal| try pal.transformChannels(allocator, channels, null, null),
@@ -662,7 +660,7 @@ pub const TransformInfo = union(enum) {
     }
 
     /// Allocates the meta channels (palettes) a transform introduces.
-    pub fn prepareMetaChannels(self: TransformInfo, allocator: std.mem.Allocator, meta_channels: *std.ArrayList(Plane)) Error!void {
+    pub fn prepareMetaChannels(self: TransformInfo, allocator: std.mem.Allocator, meta_channels: *std.ArrayList(Plane)) !void {
         if (self == .palette) {
             const plane = try Plane.init(allocator, self.palette.nb_colors, self.palette.num_c);
             errdefer {
@@ -674,7 +672,7 @@ pub const TransformInfo = union(enum) {
     }
 
     /// Applies the transform to the channel list and the channel views.
-    pub fn transformChannels(self: TransformInfo, allocator: std.mem.Allocator, channels: *Channels, meta_grids: *std.ArrayList(Grid), grids: *std.ArrayList(TransformedGrid)) Error!void {
+    pub fn transformChannels(self: TransformInfo, allocator: std.mem.Allocator, channels: *Channels, meta_grids: *std.ArrayList(Grid), grids: *std.ArrayList(TransformedGrid)) !void {
         switch (self) {
             .rct => |rct| try rct.checkChannels(channels),
             .palette => |pal| try pal.transformChannels(allocator, channels, meta_grids, grids),
@@ -682,7 +680,7 @@ pub const TransformInfo = union(enum) {
         }
     }
 
-    pub fn inverse(self: TransformInfo, allocator: std.mem.Allocator, par: parallel.Parallel, grids: *std.ArrayList(TransformedGrid), bit_depth: u32) Error!void {
+    pub fn inverse(self: TransformInfo, allocator: std.mem.Allocator, par: parallel.Parallel, grids: *std.ArrayList(TransformedGrid), bit_depth: u32) !void {
         switch (self) {
             .rct => |rct| rct.inverse(grids.items),
             .palette => |pal| try pal.inverse(allocator, grids, bit_depth),

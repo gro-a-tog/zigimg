@@ -10,8 +10,6 @@
 const std = @import("std");
 const Image = @import("../../Image.zig");
 
-pub const Error = Image.ReadError;
-
 /// One of the four distributions of a U32 field: a constant when `bits` is 0,
 /// otherwise `offset + u(bits)`.
 pub const U32 = struct {
@@ -97,22 +95,22 @@ pub const BitReader = struct {
     }
 
     /// Consumes `n` bits (at most 32) previously returned by `peekBits`.
-    pub inline fn consumeBits(self: *BitReader, n: u32) Error!void {
-        if (n > self.window_bits) return Error.EndOfStream;
+    pub inline fn consumeBits(self: *BitReader, n: u32) !void {
+        if (n > self.window_bits) return error.EndOfStream;
         self.window_bits -= n;
         self.window >>= @intCast(n);
         self.read_bits += n;
     }
 
     /// Reads `n` bits (at most 32).
-    pub inline fn readBits(self: *BitReader, n: u32) Error!u32 {
+    pub inline fn readBits(self: *BitReader, n: u32) !u32 {
         const value = self.peekBits(n);
         try self.consumeBits(n);
         return value;
     }
 
     /// Skips `n` bits, which may be more than fit in the window.
-    pub fn skipBits(self: *BitReader, n: usize) Error!void {
+    pub fn skipBits(self: *BitReader, n: usize) !void {
         if (n <= self.window_bits) {
             self.window_bits -= @intCast(n);
             self.window >>= @intCast(n);
@@ -124,29 +122,29 @@ pub const BitReader = struct {
         self.read_bits += self.window_bits;
         self.window = 0;
         self.window_bits = 0;
-        if (remaining > (self.data.len - self.pos) * 8) return Error.EndOfStream;
+        if (remaining > (self.data.len - self.pos) * 8) return error.EndOfStream;
 
         self.read_bits += remaining;
         self.pos += remaining / 8;
         remaining %= 8;
         self.refill();
-        if (remaining > self.window_bits) return Error.EndOfStream;
+        if (remaining > self.window_bits) return error.EndOfStream;
         self.window_bits -= @intCast(remaining);
         self.window >>= @intCast(remaining);
     }
 
     /// ZeroPadToByte: skips to the next byte boundary, the padding must be zero.
-    pub fn zeroPadToByte(self: *BitReader) Error!void {
+    pub fn zeroPadToByte(self: *BitReader) !void {
         const n: u32 = @intCast((8 - self.read_bits % 8) % 8);
-        if (try self.readBits(n) != 0) return Error.InvalidData;
+        if (try self.readBits(n) != 0) return error.InvalidData;
     }
 
-    pub inline fn readBool(self: *BitReader) Error!bool {
+    pub inline fn readBool(self: *BitReader) !bool {
         return (try self.readBits(1)) != 0;
     }
 
     /// Reads a U32 field: a 2-bit selector followed by the selected distribution.
-    pub inline fn readU32(self: *BitReader, comptime d: [4]U32) Error!u32 {
+    pub inline fn readU32(self: *BitReader, comptime d: [4]U32) !u32 {
         const selector = try self.readBits(2);
         switch (selector) {
             inline 0...3 => |i| {
@@ -159,7 +157,7 @@ pub const BitReader = struct {
     }
 
     /// Reads a U64 field.
-    pub fn readU64(self: *BitReader) Error!u64 {
+    pub fn readU64(self: *BitReader) !u64 {
         const selector = try self.readBits(2);
         switch (selector) {
             0 => return 0,
@@ -183,17 +181,17 @@ pub const BitReader = struct {
     }
 
     /// Reads an F16 field as an f32. NaN and infinities are invalid.
-    pub fn readF16(self: *BitReader) Error!f32 {
+    pub fn readF16(self: *BitReader) !f32 {
         const bits: u16 = @intCast(try self.readBits(16));
         const value: f16 = @bitCast(bits);
-        if (!std.math.isFinite(value)) return Error.InvalidData;
+        if (!std.math.isFinite(value)) return error.InvalidData;
         return @floatCast(value);
     }
 
     /// Reads an Enum field into `E`, whose tags carry the codestream values.
-    pub fn readEnum(self: *BitReader, comptime E: type) Error!E {
+    pub fn readEnum(self: *BitReader, comptime E: type) !E {
         const value = try self.readU32(.{ U32.constant(0), U32.constant(1), U32.bitsOffset(2, 4), U32.bitsOffset(18, 6) });
-        return std.enums.fromInt(E, value) orelse Error.InvalidData;
+        return std.enums.fromInt(E, value) orelse error.InvalidData;
     }
 };
 
@@ -223,7 +221,7 @@ test "bit reader reads LSB first across refills" {
     try std.testing.expectEqual(@as(usize, 3), br.bytePosition());
     try std.testing.expectEqual(@as(u32, 0x78563412), try br.readBits(32));
     try std.testing.expectEqual(@as(u32, 0xf0debc9a), try br.readBits(32));
-    try std.testing.expectError(Error.EndOfStream, br.readBits(1));
+    try std.testing.expectError(error.EndOfStream, br.readBits(1));
 }
 
 test "bit reader U32 example from the specification" {
@@ -256,18 +254,18 @@ test "bit reader zero padding and skipping" {
     try std.testing.expectEqual(@as(usize, 1), br.bytePosition());
     try br.skipBits(8 * 8);
     try std.testing.expectEqual(@as(u32, 0x33), try br.readBits(8));
-    try std.testing.expectError(Error.EndOfStream, br.skipBits(1));
+    try std.testing.expectError(error.EndOfStream, br.skipBits(1));
 
     br = BitReader.init(&[_]u8{0b0000_0011});
     _ = try br.readBits(1);
-    try std.testing.expectError(Error.InvalidData, br.zeroPadToByte());
+    try std.testing.expectError(error.InvalidData, br.zeroPadToByte());
 }
 
 test "bit reader F16 and unpackSigned" {
     var br = BitReader.init(&[_]u8{ 0x00, 0x3c, 0x00, 0xc0, 0x00, 0x7c });
     try std.testing.expectEqual(@as(f32, 1.0), try br.readF16());
     try std.testing.expectEqual(@as(f32, -2.0), try br.readF16());
-    try std.testing.expectError(Error.InvalidData, br.readF16());
+    try std.testing.expectError(error.InvalidData, br.readF16());
 
     try std.testing.expectEqual(@as(i32, 0), unpackSigned(0));
     try std.testing.expectEqual(@as(i32, -1), unpackSigned(1));

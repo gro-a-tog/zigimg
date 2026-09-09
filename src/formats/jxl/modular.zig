@@ -22,7 +22,6 @@ const U32 = bit_reader.U32;
 const Predictor = predictor.Predictor;
 const WpHeader = predictor.WpHeader;
 
-pub const Error = Image.ReadError;
 pub const Grid = grid.View(i32);
 pub const Plane = grid.Plane(i32);
 
@@ -61,7 +60,7 @@ pub const Channels = struct {
     info: std.ArrayList(ChannelInfo) = .empty,
     nb_meta_channels: u32 = 0,
 
-    pub fn clone(self: *const Channels, allocator: std.mem.Allocator) Error!Channels {
+    pub fn clone(self: *const Channels, allocator: std.mem.Allocator) !Channels {
         var out = Channels{ .nb_meta_channels = self.nb_meta_channels };
         try out.info.appendSlice(allocator, self.info.items);
         return out;
@@ -83,13 +82,13 @@ pub const TransformedGrid = struct {
         self.* = undefined;
     }
 
-    pub fn merge(self: *TransformedGrid, allocator: std.mem.Allocator, members: []const Grid) Error!void {
+    pub fn merge(self: *TransformedGrid, allocator: std.mem.Allocator, members: []const Grid) !void {
         try self.members.appendSlice(allocator, members);
     }
 
     /// Takes back the last `count` merged members.
-    pub fn unmerge(self: *TransformedGrid, allocator: std.mem.Allocator, count: usize) Error![]Grid {
-        if (count > self.members.items.len) return Error.InvalidData;
+    pub fn unmerge(self: *TransformedGrid, allocator: std.mem.Allocator, count: usize) ![]Grid {
+        if (count > self.members.items.len) return error.InvalidData;
         const out = try allocator.alloc(Grid, count);
         @memcpy(out, self.members.items[self.members.items.len - count ..]);
         self.members.shrinkRetainingCapacity(self.members.items.len - count);
@@ -123,12 +122,12 @@ pub const MaTree = struct {
     nodes: []Node,
     histograms: entropy.Histograms,
 
-    pub fn read(allocator: std.mem.Allocator, br: *BitReader, node_limit: usize) Error!MaTree {
+    pub fn read(allocator: std.mem.Allocator, br: *BitReader, node_limit: usize) !MaTree {
         var tree_histograms = try entropy.Histograms.read(allocator, br, 6);
         defer tree_histograms.deinit();
         // Distribution 1 tells decision from leaf; if it never yields 0 the tree never ends.
         if (tree_histograms.singleToken(tree_histograms.clusters[1])) |token| {
-            if (token != 0) return Error.InvalidData;
+            if (token != 0) return error.InvalidData;
         }
         var reader = entropy.SymbolReader.init(&tree_histograms);
         defer reader.deinit(allocator);
@@ -142,7 +141,7 @@ pub const MaTree = struct {
         // Nodes are stored in breadth-first order: the children of a decision
         // node are the next two unfilled slots.
         while (index < next_child) : (index += 1) {
-            if (nodes.items.len >= MAX_TREE_NODES or nodes.items.len > node_limit) return Error.InvalidData;
+            if (nodes.items.len >= MAX_TREE_NODES or nodes.items.len > node_limit) return error.InvalidData;
             const property = try reader.read(allocator, br, 1);
             if (property > 0) {
                 const value = bit_reader.unpackSigned(try reader.read(allocator, br, 0));
@@ -152,9 +151,9 @@ pub const MaTree = struct {
                 const pred = try Predictor.fromInt(try reader.read(allocator, br, 2));
                 const offset = bit_reader.unpackSigned(try reader.read(allocator, br, 3));
                 const mul_log = try reader.read(allocator, br, 4);
-                if (mul_log > 30) return Error.InvalidData;
+                if (mul_log > 30) return error.InvalidData;
                 const mul_bits = try reader.read(allocator, br, 5);
-                if (mul_bits > (@as(u32, 1) << @intCast(31 - mul_log)) - 2) return Error.InvalidData;
+                if (mul_bits > (@as(u32, 1) << @intCast(31 - mul_log)) - 2) return error.InvalidData;
                 const multiplier = (mul_bits + 1) << @intCast(mul_log);
                 try nodes.append(allocator, .{ .leaf = .{ .cluster = 0, .predictor = pred, .offset = offset, .multiplier = multiplier } });
                 ctx += 1;
@@ -204,7 +203,7 @@ pub const MaTree = struct {
 
     /// Builds the tree for one channel, dropping the decisions fixed by the
     /// channel index, stream index and number of usable previous channels.
-    pub fn flatten(self: *const MaTree, allocator: std.mem.Allocator, channel: u32, stream_index: u32, prev_channels: u32) Error!FlatTree {
+    pub fn flatten(self: *const MaTree, allocator: std.mem.Allocator, channel: u32, stream_index: u32, prev_channels: u32) !FlatTree {
         var nodes: std.ArrayList(Node) = .empty;
         errdefer nodes.deinit(allocator);
         // Breadth-first copy; queue entries are source indices, output indices follow.
@@ -277,11 +276,11 @@ pub const ModularHeader = struct {
     wp_params: WpHeader,
     transforms: []transform.TransformInfo,
 
-    fn read(allocator: std.mem.Allocator, br: *BitReader) Error!ModularHeader {
+    fn read(allocator: std.mem.Allocator, br: *BitReader) !ModularHeader {
         const use_global_tree = try br.readBool();
         const wp_params = try WpHeader.read(br);
         const nb_transforms = try br.readU32(.{ U32.constant(0), U32.constant(1), U32.bitsOffset(2, 4), U32.bitsOffset(18, 8) });
-        if (nb_transforms > MAX_TRANSFORMS) return Error.InvalidData;
+        if (nb_transforms > MAX_TRANSFORMS) return error.InvalidData;
         const transforms = try allocator.alloc(transform.TransformInfo, nb_transforms);
         var built: usize = 0;
         errdefer {
@@ -304,7 +303,7 @@ pub const ModularHeader = struct {
 
 /// Reads a (sub-)image header and its MA tree, validating the transforms
 /// against `channels`.
-fn readLocalHeader(allocator: std.mem.Allocator, br: *BitReader, channels: *const Channels, global_tree: ?*const MaTree) Error!struct { header: ModularHeader, tree: ?MaTree } {
+fn readLocalHeader(allocator: std.mem.Allocator, br: *BitReader, channels: *const Channels, global_tree: ?*const MaTree) !struct { header: ModularHeader, tree: ?MaTree } {
     var header = try ModularHeader.read(allocator, br);
     errdefer header.deinit(allocator);
 
@@ -324,11 +323,11 @@ fn readLocalHeader(allocator: std.mem.Allocator, br: *BitReader, channels: *cons
         };
         for (transformed.info.items, 0..) |ch, i| std.debug.print("  ch{d}: {d}x{d} shift {d},{d}\n", .{ i, ch.width, ch.height, ch.hshift, ch.vshift });
     }
-    if (transformed.info.items.len > MAX_TRANSFORMED_CHANNELS) return Error.InvalidData;
+    if (transformed.info.items.len > MAX_TRANSFORMED_CHANNELS) return error.InvalidData;
 
     var tree: ?MaTree = null;
     if (header.use_global_tree) {
-        if (global_tree == null) return Error.InvalidData;
+        if (global_tree == null) return error.InvalidData;
     } else {
         var local_samples: u64 = 0;
         for (transformed.info.items) |ch| local_samples += @as(u64, ch.width) * ch.height;
@@ -382,7 +381,7 @@ pub const ModularImage = struct {
     image_channels: []Plane,
 
     /// An image without channels; nothing is coded for it.
-    pub fn initEmpty(allocator: std.mem.Allocator, group_dim: u32, bit_depth: u32) Error!ModularImage {
+    pub fn initEmpty(allocator: std.mem.Allocator, group_dim: u32, bit_depth: u32) !ModularImage {
         return .{
             .header = .{ .use_global_tree = false, .wp_params = .{}, .transforms = try allocator.alloc(transform.TransformInfo, 0) },
             .local_tree = null,
@@ -395,7 +394,7 @@ pub const ModularImage = struct {
         };
     }
 
-    pub fn read(allocator: std.mem.Allocator, br: *BitReader, params: Params) Error!ModularImage {
+    pub fn read(allocator: std.mem.Allocator, br: *BitReader, params: Params) !ModularImage {
         if (params.channels.len == 0) return initEmpty(allocator, params.group_dim, params.bit_depth);
         var channels = Channels{};
         errdefer channels.deinit(allocator);
@@ -469,7 +468,7 @@ pub const ModularImage = struct {
     }
 
     /// Applies the transforms and returns views of every transformed channel.
-    pub fn prepareSubimage(self: *ModularImage, allocator: std.mem.Allocator) Error!Subimage {
+    pub fn prepareSubimage(self: *ModularImage, allocator: std.mem.Allocator) !Subimage {
         var channels = try self.channels.clone(allocator);
         defer channels.deinit(allocator);
         var meta_grids: std.ArrayList(Grid) = .empty;
@@ -496,7 +495,7 @@ pub const ModularImage = struct {
 
     /// The part decoded in the global section: meta channels and channels no
     /// larger than a group.
-    pub fn prepareGmodular(self: *ModularImage, allocator: std.mem.Allocator) Error!Subimage {
+    pub fn prepareGmodular(self: *ModularImage, allocator: std.mem.Allocator) !Subimage {
         var sub = try self.prepareSubimage(allocator);
         errdefer sub.deinit(allocator);
         var keep: usize = 0;
@@ -513,7 +512,7 @@ pub const ModularImage = struct {
     /// Splits the channels larger than a group into the LF group and pass
     /// group sub-images. `pass_shifts` lists, for the last pass of each
     /// downsampling range, the [min, max) shift range it covers.
-    pub fn prepareGroups(self: *ModularImage, allocator: std.mem.Allocator, pass_shifts: []const PassShift, num_lf_groups: usize, num_groups: usize) Error!Groups {
+    pub fn prepareGroups(self: *ModularImage, allocator: std.mem.Allocator, pass_shifts: []const PassShift, num_lf_groups: usize, num_groups: usize) !Groups {
         const num_passes = pass_shifts[pass_shifts.len - 1].last_pass + 1;
         const group_dim = self.group_dim;
         const group_dim_shift: u5 = @intCast(@ctz(group_dim));
@@ -540,7 +539,7 @@ pub const ModularImage = struct {
             if (first >= sub.nb_meta_channels and (info.width > group_dim or info.height > group_dim)) break;
         }
         for (sub.channel_info.items[first..], sub.grids.items[first..]) |info, tg| {
-            if (info.hshift < 0 or info.vshift < 0) return Error.InvalidData;
+            if (info.hshift < 0 or info.vshift < 0) return error.InvalidData;
             const hshift: u5 = @intCast(info.hshift);
             const vshift: u5 = @intCast(info.vshift);
             const original_width = info.original_width;
@@ -560,19 +559,19 @@ pub const ModularImage = struct {
                 }
                 const gw = group_dim >> hshift;
                 const gh = group_dim >> vshift;
-                if (gw == 0 or gh == 0) return Error.InvalidData;
+                if (gw == 0 or gh == 0) return error.InvalidData;
                 const cols = (original_width + group_dim - 1) >> group_dim_shift;
                 const rows = (original_height + group_dim - 1) >> group_dim_shift;
-                if (@as(usize, cols) * rows != num_groups) return Error.InvalidData;
+                if (@as(usize, cols) * rows != num_groups) return error.InvalidData;
                 tiles = try view.tiles(allocator, gw, gh, cols, rows);
                 target = groups.pass_groups[pass_idx];
             } else {
                 const gw = group_dim >> @intCast(info.hshift - 3);
                 const gh = group_dim >> @intCast(info.vshift - 3);
-                if (gw == 0 or gh == 0) return Error.InvalidData;
+                if (gw == 0 or gh == 0) return error.InvalidData;
                 const cols = (original_width + (group_dim << 3) - 1) >> (group_dim_shift + 3);
                 const rows = (original_height + (group_dim << 3) - 1) >> (group_dim_shift + 3);
-                if (@as(usize, cols) * rows != num_lf_groups) return Error.InvalidData;
+                if (@as(usize, cols) * rows != num_lf_groups) return error.InvalidData;
                 tiles = try view.tiles(allocator, gw, gh, cols, rows);
                 target = groups.lf_groups;
             }
@@ -596,7 +595,7 @@ pub const ModularImage = struct {
 
     /// Inverts the transforms once every group has been decoded.
     /// Undoes the transforms once every group has been decoded.
-    pub fn finish(self: *ModularImage, allocator: std.mem.Allocator, par: parallel.Parallel) Error!void {
+    pub fn finish(self: *ModularImage, allocator: std.mem.Allocator, par: parallel.Parallel) !void {
         var sub = try self.prepareSubimage(allocator);
         defer sub.deinit(allocator);
         try sub.finish(allocator, par);
@@ -650,7 +649,7 @@ pub const Subimage = struct {
     }
 
     /// Inverts the transforms of the header.
-    pub fn finish(self: *Subimage, allocator: std.mem.Allocator, par: parallel.Parallel) Error!void {
+    pub fn finish(self: *Subimage, allocator: std.mem.Allocator, par: parallel.Parallel) !void {
         var i = self.header.transforms.len;
         while (i > 0) {
             i -= 1;
@@ -660,7 +659,7 @@ pub const Subimage = struct {
 
     /// Reads the local header of a group sub-image and decodes it into the
     /// views of this sub-image, including its local transforms.
-    pub fn decodeGroup(self: *Subimage, allocator: std.mem.Allocator, br: *BitReader, global_tree: ?*const MaTree, stream_index: u32) Error!void {
+    pub fn decodeGroup(self: *Subimage, allocator: std.mem.Allocator, br: *BitReader, global_tree: ?*const MaTree, stream_index: u32) !void {
         if (self.isEmpty()) return;
 
         var channels = Channels{};
@@ -713,7 +712,7 @@ pub const Subimage = struct {
     }
 
     /// Decodes the samples of every channel.
-    pub fn decode(self: *Subimage, allocator: std.mem.Allocator, br: *BitReader, stream_index: u32) Error!void {
+    pub fn decode(self: *Subimage, allocator: std.mem.Allocator, br: *BitReader, stream_index: u32) !void {
         var dist_multiplier: u32 = 0;
         for (self.channel_info.items) |info| dist_multiplier = @max(dist_multiplier, info.width);
 
@@ -802,7 +801,7 @@ const RleState = struct {
     value: i32 = 0,
     repeat: u32 = 0,
 
-    inline fn next(self: *RleState, br: *BitReader, reader: *entropy.SymbolReader, cluster: u8, mode: entropy.RleMode) Error!i32 {
+    inline fn next(self: *RleState, br: *BitReader, reader: *entropy.SymbolReader, cluster: u8, mode: entropy.RleMode) !i32 {
         if (self.repeat == 0) {
             switch (try reader.readRle(br, cluster, mode)) {
                 .value => |v| {
@@ -818,7 +817,7 @@ const RleState = struct {
 };
 
 /// libjxl's fast lossless streams: gradient predictor with RLE tokens.
-fn decodeFastLossless(br: *BitReader, reader: *entropy.SymbolReader, rle: *RleState, mode: entropy.RleMode, cluster: u8, target: Grid) Error!void {
+fn decodeFastLossless(br: *BitReader, reader: *entropy.SymbolReader, rle: *RleState, mode: entropy.RleMode, cluster: u8, target: Grid) !void {
     {
         var w: i32 = 0;
         for (target.row(0)) |*out| {
@@ -851,7 +850,7 @@ const TreeLut = struct {
 
     /// Null when the tree is not of that shape or a split value falls
     /// outside the table.
-    fn build(allocator: std.mem.Allocator, tree: *const FlatTree) Error!?TreeLut {
+    fn build(allocator: std.mem.Allocator, tree: *const FlatTree) !?TreeLut {
         var property: ?u32 = null;
         var predictor_kind: ?Predictor = null;
         for (tree.nodes) |node| {
@@ -908,7 +907,7 @@ inline fn lutIndex(value: i64) usize {
 
 /// Decodes a channel whose tree only looks at the gradient property and
 /// predicts with the clamped gradient.
-fn decodeGradientLut(allocator: std.mem.Allocator, br: *BitReader, reader: *entropy.SymbolReader, dist_multiplier: u32, clusters: []const u8, target: Grid) Error!void {
+fn decodeGradientLut(allocator: std.mem.Allocator, br: *BitReader, reader: *entropy.SymbolReader, dist_multiplier: u32, clusters: []const u8, target: Grid) !void {
     const width = target.width;
     for (0..target.height) |y| {
         const row = target.row(y);
@@ -927,7 +926,7 @@ fn decodeGradientLut(allocator: std.mem.Allocator, br: *BitReader, reader: *entr
 
 /// Decodes a channel whose tree only looks at the error of the weighted
 /// predictor and predicts with it.
-fn decodeWeightedLut(allocator: std.mem.Allocator, br: *BitReader, reader: *entropy.SymbolReader, dist_multiplier: u32, clusters: []const u8, wp_header: *const WpHeader, target: Grid) Error!void {
+fn decodeWeightedLut(allocator: std.mem.Allocator, br: *BitReader, reader: *entropy.SymbolReader, dist_multiplier: u32, clusters: []const u8, wp_header: *const WpHeader, target: Grid) !void {
     const width = target.width;
     var wp = try predictor.SelfCorrecting.init(allocator, @intCast(width), wp_header.*);
     defer wp.deinit(allocator);
@@ -960,7 +959,7 @@ fn decodeSingleNode(
     wp_header: *const WpHeader,
     target: Grid,
     node: *const Leaf,
-) Error!void {
+) !void {
     const cluster = node.cluster;
     const multiplier: i32 = @bitCast(node.multiplier);
     if (node.predictor == .zero) {
@@ -1011,7 +1010,7 @@ inline fn decodeOne(
     tree: *const FlatTree,
     state: *predictor.PredictorState,
     comptime edge: bool,
-) Error!i32 {
+) !i32 {
     const props = state.properties(edge);
     const leaf = tree.getLeaf(&props);
     const token = try reader.readClustered(allocator, br, leaf.cluster, dist_multiplier);
@@ -1029,7 +1028,7 @@ fn decodeSlow(
     tree: *const FlatTree,
     state: *predictor.PredictorState,
     target: Grid,
-) Error!void {
+) !void {
     const width = target.width;
     for (0..target.height) |y| {
         const row = target.row(y);

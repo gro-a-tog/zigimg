@@ -8,8 +8,6 @@ const std = @import("std");
 const Image = @import("../../Image.zig");
 const headers = @import("headers.zig");
 
-pub const Error = Image.ReadError;
-
 pub const Mat3 = [9]f32;
 
 pub const illuminant_d65 = [2]f32{ 0.3127, 0.329 };
@@ -533,8 +531,8 @@ pub fn gamutMap(r: []f32, g: []f32, b: []f32, luminances: [3]f32, saturation_fac
 /// Converts linear sRGB (D65) channels in place to the given enum colour
 /// encoding, the way libjxl outputs XYB images. Returns the number of
 /// output channels (1 for grey encodings).
-pub fn linearSrgbToEncoding(r: []f32, g: []f32, b: []f32, encoding: headers.ColorEncoding, tone_mapping: headers.ToneMapping) Error!usize {
-    if (encoding.want_icc or encoding.color_space == .xyb or encoding.color_space == .unknown) return Error.Unsupported;
+pub fn linearSrgbToEncoding(r: []f32, g: []f32, b: []f32, encoding: headers.ColorEncoding, tone_mapping: headers.ToneMapping) !usize {
+    if (encoding.want_icc or encoding.color_space == .xyb or encoding.color_space == .unknown) return error.Unsupported;
     const intensity_target = tone_mapping.intensity_target;
     const target_wp = whitePointXy(encoding.white_point);
     const target_primaries = if (encoding.color_space == .gray) primaries_srgb else primariesXy(encoding.primaries);
@@ -560,7 +558,7 @@ pub fn linearSrgbToEncoding(r: []f32, g: []f32, b: []f32, encoding: headers.Colo
 
     const target_mat = primariesToXyzMat(target_primaries, target_wp);
     const hdr = HdrParams{ .luminances = .{ target_mat[3], target_mat[4], target_mat[5] }, .intensity_target = intensity_target, .min_nits = tone_mapping.min_nits };
-    if (intensity_target > 255.0 and !encoding.transfer_function.isHdr()) return Error.Unsupported;
+    if (intensity_target > 255.0 and !encoding.transfer_function.isHdr()) return error.Unsupported;
     var channels = [3][]f32{ r, g, b };
     applyTransferFunction(channels[0..num_channels], encoding.transfer_function, hdr);
     return num_channels;

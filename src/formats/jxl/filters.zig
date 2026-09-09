@@ -12,8 +12,6 @@ const frame = @import("frame.zig");
 const grid = @import("grid.zig");
 const parallel = @import("parallel.zig");
 
-pub const Error = Image.ReadError;
-
 const FloatPlane = grid.Plane(f32);
 const FloatGrid = grid.View(f32);
 
@@ -42,7 +40,7 @@ const RowRing = struct {
     /// Rows kept at once; a row stays until `capacity` newer rows arrive.
     capacity: usize,
 
-    fn init(allocator: std.mem.Allocator, width: usize, height: usize, border: usize, capacity: usize) Error!RowRing {
+    fn init(allocator: std.mem.Allocator, width: usize, height: usize, border: usize, capacity: usize) !RowRing {
         const stride = rowPitch(width + 2 * border);
         return .{ .data = try allocator.alloc(f32, stride * capacity), .stride = stride, .width = width, .height = height, .border = border, .capacity = capacity };
     }
@@ -198,7 +196,7 @@ const SigmaRows = struct {
     inner: []f32,
     border: []f32,
 
-    fn init(allocator: std.mem.Allocator, width: usize) Error!SigmaRows {
+    fn init(allocator: std.mem.Allocator, width: usize) !SigmaRows {
         const data = try allocator.alloc(f32, 3 * width);
         return .{ .sigma = data[0..width], .inner = data[width .. 2 * width], .border = data[2 * width ..] };
     }
@@ -263,7 +261,7 @@ const Epf0Distances = struct {
     /// taps reach two columns out, their differences one more.
     const pad = epf_border;
 
-    fn init(allocator: std.mem.Allocator, width: usize) Error!Epf0Distances {
+    fn init(allocator: std.mem.Allocator, width: usize) !Epf0Distances {
         const columns = width + 2 * pad;
         const stride = rowPitch(columns);
         const diffs = try allocator.alloc(f32, epf0_directions.len * 3 * stride);
@@ -491,7 +489,7 @@ const FilterScratch = struct {
     distances: ?Epf0Distances = null,
     ready: bool = false,
 
-    fn init(self: *FilterScratch, allocator: std.mem.Allocator, stages: []const Stage, width: usize, height: usize) Error!void {
+    fn init(self: *FilterScratch, allocator: std.mem.Allocator, stages: []const Stage, width: usize, height: usize) !void {
         // The input ring feeds stage 0; every other stage reads its
         // predecessor's ring, kept as tall as that stage's window.
         for (stages, 0..) |stage, k| {
@@ -559,7 +557,7 @@ const FilterTask = struct {
     }
 
     /// Copies the held-back rows of the strip `start..end` into the planes.
-    fn flush(t: FilterTask, start: usize, end: usize) Error!void {
+    fn flush(t: FilterTask, start: usize, end: usize) !void {
         const width = t.planes[0].width;
         for (start..end) |y| {
             const index = t.heldIndex(start, end, y) orelse continue;
@@ -567,7 +565,7 @@ const FilterTask = struct {
         }
     }
 
-    fn run(t: FilterTask, task: usize, start: usize, end: usize) Error!void {
+    fn run(t: FilterTask, task: usize, start: usize, end: usize) !void {
         const width = t.planes[0].width;
         const height = t.planes[0].height;
         const num_stages = t.stages.len;
@@ -656,7 +654,7 @@ fn rowsPerStrip(height: usize, par: parallel.Parallel) usize {
 
 /// Applies the Gaborish convolution and the edge-preserving filter stages
 /// to three colour planes in place.
-pub fn restore(allocator: std.mem.Allocator, par: parallel.Parallel, planes: [3]*FloatPlane, gab: ?[3][2]f32, epf: ?*const frame.Epf, sigmas: SigmaSource) Error!void {
+pub fn restore(allocator: std.mem.Allocator, par: parallel.Parallel, planes: [3]*FloatPlane, gab: ?[3][2]f32, epf: ?*const frame.Epf, sigmas: SigmaSource) !void {
     var stages: [max_stages]Stage = undefined;
     var num_stages: usize = 0;
     if (gab != null) {
@@ -750,7 +748,7 @@ test "gaborish keeps flat areas flat" {
 
 /// Upsamples a plane by 2, 4 or 8 with the non-separable 5x5 kernels of the
 /// image header (`weights` are the 15, 55 or 210 unique weights).
-pub fn upsample(allocator: std.mem.Allocator, input: FloatGrid, comptime k: usize, weights: []const f32) Error!FloatPlane {
+pub fn upsample(allocator: std.mem.Allocator, input: FloatGrid, comptime k: usize, weights: []const f32) !FloatPlane {
     const mat_n = k / 2;
     const padding = 2;
     const src_width = input.width;
@@ -823,7 +821,7 @@ pub fn upsample(allocator: std.mem.Allocator, input: FloatGrid, comptime k: usiz
 
 /// Upsamples by `factor` (2, 4 or 8), applying the 8x kernel for each
 /// factor of 8 and the 2x or 4x kernel for the remainder.
-pub fn upsampleByFactor(allocator: std.mem.Allocator, input: FloatGrid, shift: u32, metadata: *const @import("headers.zig").ImageMetadata) Error!FloatPlane {
+pub fn upsampleByFactor(allocator: std.mem.Allocator, input: FloatGrid, shift: u32, metadata: *const @import("headers.zig").ImageMetadata) !FloatPlane {
     std.debug.assert(shift > 0);
     var current: ?FloatPlane = null;
     errdefer if (current) |*c| c.deinit(allocator);
