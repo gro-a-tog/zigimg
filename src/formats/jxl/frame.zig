@@ -955,8 +955,10 @@ const GroupTask = struct {
     shifts: [3]vardct.ChannelShift,
     has_extra: bool,
     subsampled: bool,
+    /// Per task, scratch for the transforms of the frame's largest varblock.
+    scratch: [][]f32,
 
-    fn run(t: GroupTask, group_idx: usize) Error!void {
+    fn run(t: GroupTask, task: usize, group_idx: usize) Error!void {
         const header = &t.frame.header;
         const metadata = &t.image.metadata;
         const jpeg_upsampling = header.jpeg_upsampling;
@@ -1035,22 +1037,7 @@ const GroupTask = struct {
             const b_from_y = hf_meta.b_from_y.view().sub(cfl_x, cfl_y, gw, gh);
             vardct.chromaFromLumaHf(sample_views, x_from_y, b_from_y, t.lf_global.lf_chan_corr);
         }
-        // Scratch for the transforms of the group's largest varblock.
-        var max_block: usize = 64;
-        for (block_top..block_top + block_height) |by| {
-            for (block_left..block_left + block_width) |bx| {
-                switch (hf_meta.block(bx, by)) {
-                    .data => |d| {
-                        const size = d.dct_select.blockSize();
-                        max_block = @max(max_block, @as(usize, size[0]) * size[1] * 64);
-                    },
-                    else => {},
-                }
-            }
-        }
-        const scratch = try t.allocator.alloc(f32, max_block);
-        defer t.allocator.free(scratch);
-        vardct.transformWithLf(lf_views, sample_views, hf_meta, block_left, block_top, block_width, block_height, jpeg_upsampling, scratch);
+        vardct.transformWithLf(lf_views, sample_views, hf_meta, block_left, block_top, block_width, block_height, jpeg_upsampling, t.scratch[task]);
     }
 };
 
@@ -1172,7 +1159,11 @@ pub fn decodeVarDct(self: *const Frame, allocator: std.mem.Allocator, image: *co
         .num_groups = num_groups,
         .num_passes = num_passes,
     };
-    try parallel.forEachAndPrefault(par, lf_groups.len + @intFromBool(!single), lf_phase, LfPhaseTask.run, &.{ std.mem.sliceAsBytes(coeffs[0].data), std.mem.sliceAsBytes(coeffs[1].data), std.mem.sliceAsBytes(coeffs[2].data) });
+    // The coefficient buffers are populated before the LF phase rather
+    // than alongside it: page population contends with the allocations
+    // of the decoding tasks and slows them more than it saves.
+    try parallel.prefault(par, &.{ std.mem.sliceAsBytes(coeffs[0].data), std.mem.sliceAsBytes(coeffs[1].data), std.mem.sliceAsBytes(coeffs[2].data) });
+    try par.forEach(lf_groups.len + @intFromBool(!single), lf_phase, LfPhaseTask.run);
 
     if (use_lf_frame) {
         // The LF image comes from the stored LF frame.
@@ -1202,19 +1193,30 @@ pub fn decodeVarDct(self: *const Frame, allocator: std.mem.Allocator, image: *co
     if (single) {
         hf_global = try vardct.HfGlobal.read(allocator, br, metadata.bit_depth.bitsPerSample(), num_lf_groups, num_groups, num_passes, &lf_global.hf_block_ctx, global_tree);
     }
-    // Only the dequantisation matrices of the transforms in use are built.
+    // Only the dequantisation matrices of the transforms in use are built,
+    // and the transform scratch fits the largest varblock.
     var used_transforms: [17]bool = @splat(false);
+    var max_block: usize = 64;
     for (lf_groups) |*group| {
         const hf_meta = &group.hf_meta.?;
         for (0..hf_meta.block_height) |by| {
             for (0..hf_meta.block_width) |bx| {
                 switch (hf_meta.block(bx, by)) {
-                    .data => |d| used_transforms[d.dct_select.matrixIndex()] = true,
+                    .data => |d| {
+                        used_transforms[d.dct_select.matrixIndex()] = true;
+                        const size = d.dct_select.blockSize();
+                        max_block = @max(max_block, @as(usize, size[0]) * size[1] * 64);
+                    },
                     else => {},
                 }
             }
         }
     }
+    const scratch = try allocator.alloc([]f32, par.max_tasks);
+    defer allocator.free(scratch);
+    @memset(scratch, &.{});
+    defer for (scratch) |s| allocator.free(s);
+    for (scratch) |*s| s.* = try allocator.alloc(f32, max_block);
     try hf_global.?.dequant_matrices.build(allocator, used_transforms, par);
 
     // Per group: the HF coefficients of every pass and the Modular part of
@@ -1235,8 +1237,9 @@ pub fn decodeVarDct(self: *const Frame, allocator: std.mem.Allocator, image: *co
         .shifts = shifts,
         .has_extra = has_extra,
         .subsampled = subsampled,
+        .scratch = scratch,
     };
-    try par.forEach(num_groups, group_task, GroupTask.run);
+    try par.forEachTask(num_groups, group_task, GroupTask.run);
 
     if (has_extra) try extra.image.finish(allocator, par);
 

@@ -31,8 +31,21 @@ pub const Parallel = struct {
     /// shared counter; the first error stops the fan-out and is returned once
     /// every task has finished.
     pub fn forEach(self: Parallel, count: usize, context: anytype, comptime func: fn (@TypeOf(context), usize) Error!void) Error!void {
+        const Untasked = struct {
+            fn run(ctx: @TypeOf(context), _: usize, i: usize) Error!void {
+                return func(ctx, i);
+            }
+        };
+        return self.forEachTask(count, context, Untasked.run);
+    }
+
+    /// `forEach` with the index of the task making the call (below
+    /// `max_tasks`) as the second argument. A task makes its calls one after
+    /// the other, so working memory kept per task is reused without
+    /// contention.
+    pub fn forEachTask(self: Parallel, count: usize, context: anytype, comptime func: fn (@TypeOf(context), usize, usize) Error!void) Error!void {
         if (!self.enabled() or count <= 1) {
-            for (0..count) |i| try func(context, i);
+            for (0..count) |i| try func(context, 0, i);
             return;
         }
         const Context = @TypeOf(context);
@@ -43,11 +56,11 @@ pub const Parallel = struct {
             /// `@intFromError` of the first failure, 0 while none.
             failure: std.atomic.Value(u16) = .init(0),
 
-            fn worker(shared: *@This()) void {
+            fn worker(shared: *@This(), task: usize) void {
                 while (shared.failure.load(.acquire) == 0) {
                     const i = shared.next.fetchAdd(1, .monotonic);
                     if (i >= shared.count) return;
-                    func(shared.context, i) catch |err| {
+                    func(shared.context, task, i) catch |err| {
                         _ = shared.failure.cmpxchgStrong(0, @intFromError(err), .acq_rel, .acquire);
                         return;
                     };
@@ -57,7 +70,7 @@ pub const Parallel = struct {
         var shared = Shared{ .context = context, .count = count };
         const io = self.io.?;
         var group: std.Io.Group = .init;
-        for (0..@min(self.max_tasks, count)) |_| group.async(io, Shared.worker, .{&shared});
+        for (0..@min(self.max_tasks, count)) |task| group.async(io, Shared.worker, .{ &shared, task });
         // A cancelation still lets every task run to completion.
         group.await(io) catch {};
         const failure = shared.failure.load(.acquire);
@@ -67,57 +80,54 @@ pub const Parallel = struct {
     /// Splits `len` rows into strips of about `strip` rows and calls
     /// `func(context, start, end)` for each.
     pub fn forStrips(self: Parallel, len: usize, strip: usize, context: anytype, comptime func: fn (@TypeOf(context), usize, usize) Error!void) Error!void {
+        const Untasked = struct {
+            fn run(ctx: @TypeOf(context), _: usize, start: usize, end: usize) Error!void {
+                return func(ctx, start, end);
+            }
+        };
+        return self.forStripsTask(len, strip, context, Untasked.run);
+    }
+
+    /// `forStrips` with the task index, as `forEachTask`.
+    pub fn forStripsTask(self: Parallel, len: usize, strip: usize, context: anytype, comptime func: fn (@TypeOf(context), usize, usize, usize) Error!void) Error!void {
         const Context = @TypeOf(context);
         const Strips = struct {
             context: Context,
             len: usize,
             strip: usize,
 
-            fn run(strips: @This(), i: usize) Error!void {
+            fn run(strips: @This(), task: usize, i: usize) Error!void {
                 const start = i * strips.strip;
-                return func(strips.context, start, @min(start + strips.strip, strips.len));
+                return func(strips.context, task, start, @min(start + strips.strip, strips.len));
             }
         };
         const count = (len + strip - 1) / strip;
-        return self.forEach(count, Strips{ .context = context, .len = len, .strip = strip }, Strips.run);
+        return self.forEachTask(count, Strips{ .context = context, .len = len, .strip = strip }, Strips.run);
     }
 };
 
 /// Fresh pages of large buffers are faulted in on first touch, and the
 /// kernel serializes much of that between threads. When decoding
-/// concurrently on Linux, the buffers are populated up front in parallel
-/// chunks instead; elsewhere this does nothing.
+/// concurrently on Linux, the buffers are populated up front instead, in
+/// chunks spread over the tasks; where transparent huge pages are enabled
+/// they are requested too, which cuts the faults 512-fold. Elsewhere this
+/// does nothing.
 pub fn prefault(par: Parallel, buffers: []const []u8) Error!void {
-    return forEachAndPrefault(par, 0, {}, noWork, buffers);
-}
-
-fn noWork(_: void, _: usize) Error!void {}
-
-/// `forEach` over `count` items, with the pre-faulting of `buffers` (see
-/// `prefault`) running on the same tasks, so that it overlaps the work.
-pub fn forEachAndPrefault(par: Parallel, count: usize, context: anytype, comptime func: fn (@TypeOf(context), usize) Error!void, buffers: []const []u8) Error!void {
-    if (builtin.os.tag != .linux or !par.enabled()) return par.forEach(count, context, func);
+    if (builtin.os.tag != .linux or !par.enabled()) return;
+    const page = std.heap.page_size_min;
     var chunks: std.ArrayList([]u8) = .empty;
     defer chunks.deinit(std.heap.page_allocator);
     const chunk_len: usize = 2 << 20;
     for (buffers) |buffer| {
+        const first = std.mem.alignBackward(usize, @intFromPtr(buffer.ptr), page);
+        const last = std.mem.alignForward(usize, @intFromPtr(buffer.ptr) + buffer.len, page);
+        _ = std.os.linux.madvise(@ptrFromInt(first), last - first, std.os.linux.MADV.HUGEPAGE);
         var start: usize = 0;
         while (start < buffer.len) : (start += chunk_len) {
             try chunks.append(std.heap.page_allocator, buffer[start..@min(start + chunk_len, buffer.len)]);
         }
     }
-    const Context = @TypeOf(context);
-    const Mixed = struct {
-        context: Context,
-        count: usize,
-        chunks: []const []u8,
-
-        fn run(m: @This(), i: usize) Error!void {
-            if (i < m.count) return func(m.context, i);
-            return populate(m.chunks, i - m.count);
-        }
-    };
-    try par.forEach(count + chunks.items.len, Mixed{ .context = context, .count = count, .chunks = chunks.items }, Mixed.run);
+    try par.forEach(chunks.items.len, chunks.items, populate);
 }
 
 fn populate(chunks: []const []u8, i: usize) Error!void {

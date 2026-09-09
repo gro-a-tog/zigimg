@@ -263,13 +263,18 @@ const Epf0Distances = struct {
     /// taps reach two columns out, their differences one more.
     const pad = epf_border;
 
-    fn init(allocator: std.mem.Allocator, width: usize, first_row: isize) Error!Epf0Distances {
+    fn init(allocator: std.mem.Allocator, width: usize) Error!Epf0Distances {
         const columns = width + 2 * pad;
         const stride = rowPitch(columns);
         const diffs = try allocator.alloc(f32, epf0_directions.len * 3 * stride);
         errdefer allocator.free(diffs);
         const crosses = try allocator.alloc(f32, epf0_directions.len * 3 * stride);
-        return .{ .diffs = diffs, .crosses = crosses, .columns = columns, .stride = stride, .next = first_row - epf_border };
+        return .{ .diffs = diffs, .crosses = crosses, .columns = columns, .stride = stride, .next = 0 };
+    }
+
+    /// Starts over for a strip whose first output row is `first_row`.
+    fn reset(self: *Epf0Distances, first_row: isize) void {
+        self.next = first_row - epf_border;
     }
 
     fn deinit(self: *Epf0Distances, allocator: std.mem.Allocator) void {
@@ -475,6 +480,41 @@ fn stageBorder(stage: Stage) usize {
 
 const max_stages = 4;
 
+/// The working memory of one task of the filter pipeline, reused across
+/// the strips the task runs: the rings and sigma rows of every stage and
+/// the stage-0 distances, allocated on the task's first strip.
+const FilterScratch = struct {
+    rings: [max_stages][3]RowRing = undefined,
+    rings_built: usize = 0,
+    sigma_rows: [max_stages]SigmaRows = undefined,
+    sigma_built: usize = 0,
+    distances: ?Epf0Distances = null,
+    ready: bool = false,
+
+    fn init(self: *FilterScratch, allocator: std.mem.Allocator, stages: []const Stage, width: usize, height: usize) Error!void {
+        // The input ring feeds stage 0; every other stage reads its
+        // predecessor's ring, kept as tall as that stage's window.
+        for (stages, 0..) |stage, k| {
+            const capacity = 2 * stageBorder(stage) + 1;
+            for (&self.rings[k]) |*ring| {
+                ring.* = try RowRing.init(allocator, width, height, ring_border, capacity);
+                self.rings_built += 1;
+            }
+            self.sigma_rows[k] = try SigmaRows.init(allocator, width);
+            self.sigma_built += 1;
+            if (stage == .epf0) self.distances = try Epf0Distances.init(allocator, width);
+        }
+        self.ready = true;
+    }
+
+    fn deinit(self: *FilterScratch, allocator: std.mem.Allocator) void {
+        for (0..self.rings_built) |i| self.rings[i / 3][i % 3].deinit(allocator);
+        for (self.sigma_rows[0..self.sigma_built]) |*rows| rows.deinit(allocator);
+        if (self.distances) |*d| d.deinit(allocator);
+        self.* = .{};
+    }
+};
+
 /// The restoration filters of a strip of rows, run in lockstep: every
 /// stage produces one row per step from the ring of its predecessor, so
 /// the intermediate rows never leave the cache. A stage lags the previous
@@ -497,6 +537,8 @@ const FilterTask = struct {
     edge: usize,
     /// Per strip, its held-back rows: `2 * edge` rows of three channels.
     held: []f32,
+    /// Per task, its working memory.
+    scratch: []FilterScratch,
 
     /// The index among the held rows of output row `y` of the strip
     /// `start..end`, or null when the row goes straight into the plane.
@@ -525,10 +567,15 @@ const FilterTask = struct {
         }
     }
 
-    fn run(t: FilterTask, start: usize, end: usize) Error!void {
+    fn run(t: FilterTask, task: usize, start: usize, end: usize) Error!void {
         const width = t.planes[0].width;
         const height = t.planes[0].height;
         const num_stages = t.stages.len;
+        const scratch = &t.scratch[task];
+        if (!scratch.ready) try scratch.init(t.allocator, t.stages, width, height);
+        const rings = &scratch.rings;
+        const sigma_rows = &scratch.sigma_rows;
+        for (sigma_rows[0..num_stages]) |*rows| rows.block_row = null;
 
         // Stage k lags by lag[k] rows and must run ahead of the strip by lead[k].
         var lag: [max_stages]usize = undefined;
@@ -544,31 +591,10 @@ const FilterTask = struct {
             }
         }
 
-        // The input ring feeds stage 0; every other stage reads its
-        // predecessor's ring, kept as tall as that stage's window.
-        var rings: [max_stages][3]RowRing = undefined;
-        var built: usize = 0;
-        defer for (0..built) |i| rings[i / 3][i % 3].deinit(t.allocator);
-        for (0..num_stages) |k| {
-            const capacity = 2 * stageBorder(t.stages[k]) + 1;
-            for (&rings[k]) |*ring| {
-                ring.* = try RowRing.init(t.allocator, width, height, ring_border, capacity);
-                built += 1;
-            }
-        }
-        var sigma_rows: [max_stages]SigmaRows = undefined;
-        var sigma_built: usize = 0;
-        defer for (sigma_rows[0..sigma_built]) |*rows| rows.deinit(t.allocator);
-        for (0..num_stages) |k| {
-            sigma_rows[k] = try SigmaRows.init(t.allocator, width);
-            sigma_built += 1;
-        }
-        var distances: ?Epf0Distances = null;
-        defer if (distances) |*d| d.deinit(t.allocator);
         for (t.stages, 0..) |stage, k| {
             if (stage == .epf0) {
                 const first_row = @max(@as(isize, @intCast(start)) - @as(isize, @intCast(lead[k])), 0);
-                distances = try Epf0Distances.init(t.allocator, width, first_row);
+                scratch.distances.?.reset(first_row);
             }
         }
 
@@ -601,7 +627,7 @@ const FilterTask = struct {
                         }
                         switch (stage) {
                             .epf0 => {
-                                const d = &distances.?;
+                                const d = &scratch.distances.?;
                                 d.advance(&rows, y, t.epf.?.channel_scale);
                                 const dists = d.distanceRows(y);
                                 epfRow(0, &rows, &dists, out, @intCast(y), width, t.sigmas, t.epf.?, &sigma_rows[k]);
@@ -661,6 +687,10 @@ pub fn restore(allocator: std.mem.Allocator, par: parallel.Parallel, planes: [3]
     const held = try allocator.alloc(f32, num_strips * 2 * edge * 3 * width);
     defer allocator.free(held);
     try parallel.prefault(par, &.{std.mem.sliceAsBytes(held)});
+    const scratch = try allocator.alloc(FilterScratch, par.max_tasks);
+    defer allocator.free(scratch);
+    @memset(scratch, .{});
+    defer for (scratch) |*s| s.deinit(allocator);
 
     const task = FilterTask{
         .planes = .{ planes[0].view(), planes[1].view(), planes[2].view() },
@@ -672,8 +702,9 @@ pub fn restore(allocator: std.mem.Allocator, par: parallel.Parallel, planes: [3]
         .strip = strip,
         .edge = edge,
         .held = held,
+        .scratch = scratch,
     };
-    try par.forStrips(height, strip, task, FilterTask.run);
+    try par.forStripsTask(height, strip, task, FilterTask.run);
     try par.forStrips(height, strip, task, FilterTask.flush);
 }
 
