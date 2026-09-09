@@ -947,14 +947,13 @@ const dct_select_list = [17]TransformType{
 /// Builds the matrices of one family, with their transposes.
 const MatrixTask = struct {
     allocator: std.mem.Allocator,
-    encodings: *const [17]DequantEncoding,
     used: [17]bool,
     set: *DequantMatrixSet,
 
     fn run(t: MatrixTask, idx: usize) Error!void {
-        if (!t.used[idx]) return;
+        if (!t.used[idx] or t.set.matrices[idx][0].len > 0) return;
         const dct_select = dct_select_list[idx];
-        const matrix = try buildMatrix(t.allocator, dct_select, &t.encodings[idx]);
+        const matrix = try buildMatrix(t.allocator, dct_select, &t.set.encodings[idx]);
         t.set.matrices[idx] = matrix;
         const size = dct_select.matrixSize();
         const width: usize = size[0];
@@ -972,35 +971,38 @@ const MatrixTask = struct {
 };
 
 pub const DequantMatrixSet = struct {
-    /// Per family and channel, in raster order of the matrix size.
+    /// The encoding of every family, as read from the bitstream.
+    encodings: [17]DequantEncoding,
+    /// Per family and channel, in raster order of the matrix size; empty
+    /// until `build` computes the family.
     matrices: [17][3][]f32,
     /// The same matrices transposed.
     matrices_tr: [17][3][]f32,
 
-    /// Reads the encodings of all 17 families and builds the matrices of
-    /// the families in `used` (concurrently); the others are left empty.
-    pub fn read(allocator: std.mem.Allocator, br: *BitReader, bit_depth: u32, num_lf_groups: u32, global_tree: ?*const modular.MaTree, used: [17]bool, par: parallel.Parallel) Error!DequantMatrixSet {
-        var encodings: [17]DequantEncoding = undefined;
-        var built: usize = 0;
-        defer for (encodings[0..built]) |*e| e.deinit(allocator);
-        const all_default = try br.readBool();
-        for (&encodings, dct_select_list, 0..) |*e, dct_select, idx| {
-            e.* = if (all_default) try defaultEncoding(allocator, dct_select) else try readEncoding(allocator, br, dct_select, bit_depth, 1 + num_lf_groups * 3 + @as(u32, @intCast(idx)), global_tree);
-            built += 1;
-        }
-
+    /// Reads the encodings of all 17 families; `build` computes matrices.
+    pub fn read(allocator: std.mem.Allocator, br: *BitReader, bit_depth: u32, num_lf_groups: u32, global_tree: ?*const modular.MaTree) Error!DequantMatrixSet {
         var set: DequantMatrixSet = undefined;
         for (&set.matrices, &set.matrices_tr) |*matrix, *matrix_tr| {
             matrix.* = @splat(&.{});
             matrix_tr.* = @splat(&.{});
         }
-        errdefer set.deinit(allocator);
-        const task = MatrixTask{ .allocator = allocator, .encodings = &encodings, .used = used, .set = &set };
-        try par.forEach(encodings.len, task, MatrixTask.run);
+        var built: usize = 0;
+        errdefer for (set.encodings[0..built]) |*e| e.deinit(allocator);
+        const all_default = try br.readBool();
+        for (&set.encodings, dct_select_list, 0..) |*e, dct_select, idx| {
+            e.* = if (all_default) try defaultEncoding(allocator, dct_select) else try readEncoding(allocator, br, dct_select, bit_depth, 1 + num_lf_groups * 3 + @as(u32, @intCast(idx)), global_tree);
+            built += 1;
+        }
         return set;
     }
 
+    /// Builds the matrices of the families in `used`, concurrently.
+    pub fn build(self: *DequantMatrixSet, allocator: std.mem.Allocator, used: [17]bool, par: parallel.Parallel) Error!void {
+        try par.forEach(self.encodings.len, MatrixTask{ .allocator = allocator, .used = used, .set = self }, MatrixTask.run);
+    }
+
     pub fn deinit(self: *DequantMatrixSet, allocator: std.mem.Allocator) void {
+        for (&self.encodings) |*e| e.deinit(allocator);
         for (self.matrices, self.matrices_tr) |ms, ts| {
             for (ms) |m| allocator.free(m);
             for (ts) |t| allocator.free(t);
@@ -1021,8 +1023,9 @@ pub const HfGlobal = struct {
     passes: []HfPass,
     natural_orders: NaturalOrders,
 
-    pub fn read(allocator: std.mem.Allocator, br: *BitReader, bit_depth: u32, num_lf_groups: u32, num_groups: u32, num_passes: u32, hf_block_ctx: *const HfBlockContext, global_tree: ?*const modular.MaTree, used_transforms: [17]bool, par: parallel.Parallel) Error!HfGlobal {
-        var dequant_matrices = try DequantMatrixSet.read(allocator, br, bit_depth, num_lf_groups, global_tree, used_transforms, par);
+    /// Reads the section; the dequantisation matrices still have to be built.
+    pub fn read(allocator: std.mem.Allocator, br: *BitReader, bit_depth: u32, num_lf_groups: u32, num_groups: u32, num_passes: u32, hf_block_ctx: *const HfBlockContext, global_tree: ?*const modular.MaTree) Error!HfGlobal {
+        var dequant_matrices = try DequantMatrixSet.read(allocator, br, bit_depth, num_lf_groups, global_tree);
         errdefer dequant_matrices.deinit(allocator);
         const num_hf_presets = 1 + try br.readBits(entropy.ceilLog2Plus1(num_groups - 1));
         var natural_orders = try NaturalOrders.init(allocator);

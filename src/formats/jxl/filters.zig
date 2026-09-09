@@ -401,9 +401,12 @@ const FilterTask = struct {
     }
 };
 
-/// Rows of filter work handed to one task; the stages recompute their
-/// borders around each strip, so taller strips waste less.
-const rows_per_task = 64;
+/// Rows of filter work handed to one task: tall enough that recomputing
+/// the border rows of the intermediate stages stays cheap, but with a few
+/// strips per task so that the tasks finish together.
+fn rowsPerTask(height: usize, par: parallel.Parallel) usize {
+    return std.math.clamp(height / (4 * par.max_tasks), 16, 64);
+}
 
 /// Applies the Gaborish convolution and the edge-preserving filter stages
 /// to three colour planes in place.
@@ -444,7 +447,7 @@ pub fn restore(allocator: std.mem.Allocator, par: parallel.Parallel, planes: [3]
         .sigmas = sigmas,
         .allocator = allocator,
     };
-    try par.forStrips(height, rows_per_task, task, FilterTask.run);
+    try par.forStrips(height, rowsPerTask(height, par), task, FilterTask.run);
     // Leave the result in `planes` by swapping buffers rather than copying.
     for (planes, &scratch) |plane, *s| std.mem.swap(FloatPlane, plane, s);
 }

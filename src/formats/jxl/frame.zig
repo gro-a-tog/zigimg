@@ -919,6 +919,23 @@ const LfGroupTask = struct {
     }
 };
 
+/// The LF groups of a frame plus, when it has its own section, the parsing
+/// of HfGlobal, run as one fan-out.
+const LfPhaseTask = struct {
+    lf: LfGroupTask,
+    hf_global: ?*?vardct.HfGlobal,
+    num_groups: u32,
+    num_passes: u32,
+
+    fn run(t: LfPhaseTask, i: usize) Error!void {
+        if (i < t.lf.lf_groups.len) return t.lf.run(i);
+        const slot = t.hf_global.?;
+        const header = &t.lf.frame.header;
+        var reader = BitReader.init(t.lf.frame.section(.hf_global));
+        slot.* = try vardct.HfGlobal.read(t.lf.allocator, &reader, t.lf.image.metadata.bit_depth.bitsPerSample(), header.numLfGroups(), t.num_groups, t.num_passes, &t.lf.lf_global.hf_block_ctx, t.lf.global_tree);
+    }
+};
+
 /// A group of a VarDCT frame: the HF coefficients of every pass, the Modular
 /// part of the extra channels, then dequantisation, chroma-from-luma and the
 /// inverse transforms into the sample planes.
@@ -1144,8 +1161,18 @@ pub fn decodeVarDct(self: *const Frame, allocator: std.mem.Allocator, image: *co
         .use_lf_frame = use_lf_frame,
         .has_extra = has_extra,
     };
-    // The coefficient buffers are faulted in meanwhile; the groups use them later.
-    try parallel.forEachAndPrefault(par, lf_groups.len, lf_task, LfGroupTask.run, &.{ std.mem.sliceAsBytes(coeffs[0].data), std.mem.sliceAsBytes(coeffs[1].data), std.mem.sliceAsBytes(coeffs[2].data) });
+    // HfGlobal has its own section unless the frame is a single section,
+    // so it is parsed alongside the LF groups; the coefficient buffers are
+    // faulted in meanwhile too.
+    var hf_global: ?vardct.HfGlobal = null;
+    defer if (hf_global) |*h| h.deinit(allocator);
+    const lf_phase = LfPhaseTask{
+        .lf = lf_task,
+        .hf_global = if (single) null else &hf_global,
+        .num_groups = num_groups,
+        .num_passes = num_passes,
+    };
+    try parallel.forEachAndPrefault(par, lf_groups.len + @intFromBool(!single), lf_phase, LfPhaseTask.run, &.{ std.mem.sliceAsBytes(coeffs[0].data), std.mem.sliceAsBytes(coeffs[1].data), std.mem.sliceAsBytes(coeffs[2].data) });
 
     if (use_lf_frame) {
         // The LF image comes from the stored LF frame.
@@ -1172,10 +1199,8 @@ pub fn decodeVarDct(self: *const Frame, allocator: std.mem.Allocator, image: *co
         }
     }
 
-    // HfGlobal.
-    if (!single) {
-        section_reader = BitReader.init(self.section(.hf_global));
-        br = &section_reader;
+    if (single) {
+        hf_global = try vardct.HfGlobal.read(allocator, br, metadata.bit_depth.bitsPerSample(), num_lf_groups, num_groups, num_passes, &lf_global.hf_block_ctx, global_tree);
     }
     // Only the dequantisation matrices of the transforms in use are built.
     var used_transforms: [17]bool = @splat(false);
@@ -1190,8 +1215,7 @@ pub fn decodeVarDct(self: *const Frame, allocator: std.mem.Allocator, image: *co
             }
         }
     }
-    var hf_global = try vardct.HfGlobal.read(allocator, br, metadata.bit_depth.bitsPerSample(), num_lf_groups, num_groups, num_passes, &lf_global.hf_block_ctx, global_tree, used_transforms, par);
-    defer hf_global.deinit(allocator);
+    try hf_global.?.dequant_matrices.build(allocator, used_transforms, par);
 
     // Per group: the HF coefficients of every pass and the Modular part of
     // the extra channels, then dequantisation, chroma-from-luma and the
@@ -1205,7 +1229,7 @@ pub fn decodeVarDct(self: *const Frame, allocator: std.mem.Allocator, image: *co
         .pass_groups = groups.pass_groups,
         .global_tree = global_tree,
         .lf_global = &lf_global,
-        .hf_global = &hf_global,
+        .hf_global = &hf_global.?,
         .coeffs = &coeffs,
         .lf_xyb = &lf_xyb,
         .shifts = shifts,
