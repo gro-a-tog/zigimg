@@ -26,6 +26,11 @@ pub fn Plane(comptime T: type) type {
             return .{ .data = data, .width = width, .height = height };
         }
 
+        /// Allocates a plane whose every sample the caller will write.
+        pub fn initUndefined(allocator: std.mem.Allocator, width: usize, height: usize) Error!Self {
+            return .{ .data = try allocator.alloc(T, width * height), .width = width, .height = height };
+        }
+
         pub fn deinit(self: *Self, allocator: std.mem.Allocator) void {
             allocator.free(self.data);
             self.* = empty;

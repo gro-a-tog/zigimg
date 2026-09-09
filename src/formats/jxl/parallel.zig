@@ -1,0 +1,121 @@
+//! Fan-out of independent work items over `std.Io` tasks: groups of a
+//! frame, row strips of a filter, chunks of a colour conversion.
+
+const std = @import("std");
+const Image = @import("../../Image.zig");
+
+pub const Error = Image.ReadError;
+
+/// Where and how wide to run parallel work. Without an `io` everything runs
+/// on the calling thread.
+pub const Parallel = struct {
+    io: ?std.Io = null,
+    /// Upper bound on the concurrent tasks of one fan-out.
+    max_tasks: usize = 1,
+
+    pub const serial = Parallel{};
+
+    pub fn init(io: ?std.Io, max_threads: ?usize) Parallel {
+        if (io == null) return serial;
+        const threads = max_threads orelse (std.Thread.getCpuCount() catch 1);
+        return .{ .io = io, .max_tasks = @max(threads, 1) };
+    }
+
+    pub fn enabled(self: Parallel) bool {
+        return self.io != null and self.max_tasks > 1;
+    }
+
+    /// Calls `func(context, index)` for every index below `count`. The calls
+    /// are spread over up to `max_tasks` tasks that pull indices from a
+    /// shared counter; the first error stops the fan-out and is returned once
+    /// every task has finished.
+    pub fn forEach(self: Parallel, count: usize, context: anytype, comptime func: fn (@TypeOf(context), usize) Error!void) Error!void {
+        if (!self.enabled() or count <= 1) {
+            for (0..count) |i| try func(context, i);
+            return;
+        }
+        const Context = @TypeOf(context);
+        const Shared = struct {
+            context: Context,
+            count: usize,
+            next: std.atomic.Value(usize) = .init(0),
+            /// `@intFromError` of the first failure, 0 while none.
+            failure: std.atomic.Value(u16) = .init(0),
+
+            fn worker(shared: *@This()) void {
+                while (shared.failure.load(.acquire) == 0) {
+                    const i = shared.next.fetchAdd(1, .monotonic);
+                    if (i >= shared.count) return;
+                    func(shared.context, i) catch |err| {
+                        _ = shared.failure.cmpxchgStrong(0, @intFromError(err), .acq_rel, .acquire);
+                        return;
+                    };
+                }
+            }
+        };
+        var shared = Shared{ .context = context, .count = count };
+        const io = self.io.?;
+        var group: std.Io.Group = .init;
+        for (0..@min(self.max_tasks, count)) |_| group.async(io, Shared.worker, .{&shared});
+        // A cancelation still lets every task run to completion.
+        group.await(io) catch {};
+        const failure = shared.failure.load(.acquire);
+        if (failure != 0) return @errorCast(@errorFromInt(failure));
+    }
+
+    /// Splits `len` rows into strips of about `strip` rows and calls
+    /// `func(context, start, end)` for each.
+    pub fn forStrips(self: Parallel, len: usize, strip: usize, context: anytype, comptime func: fn (@TypeOf(context), usize, usize) Error!void) Error!void {
+        const Context = @TypeOf(context);
+        const Strips = struct {
+            context: Context,
+            len: usize,
+            strip: usize,
+
+            fn run(strips: @This(), i: usize) Error!void {
+                const start = i * strips.strip;
+                return func(strips.context, start, @min(start + strips.strip, strips.len));
+            }
+        };
+        const count = (len + strip - 1) / strip;
+        return self.forEach(count, Strips{ .context = context, .len = len, .strip = strip }, Strips.run);
+    }
+};
+
+test "forEach runs every index and reports the first error" {
+    const Counter = struct {
+        hits: []u8,
+        fn mark(hits: []u8, i: usize) Error!void {
+            hits[i] += 1;
+            return if (i == 3) Error.InvalidData else {};
+        }
+    };
+    var hits: [8]u8 = @splat(0);
+    const serial = Parallel.serial;
+    try std.testing.expectError(Error.InvalidData, serial.forEach(8, @as([]u8, &hits), Counter.mark));
+
+    var threaded = std.Io.Threaded.init(std.testing.allocator, .{ .async_limit = .limited(3) });
+    defer threaded.deinit();
+    const par = Parallel{ .io = threaded.io(), .max_tasks = 3 };
+    hits = @splat(0);
+    try std.testing.expectError(Error.InvalidData, par.forEach(8, @as([]u8, &hits), Counter.mark));
+    try std.testing.expectEqual(@as(u8, 1), hits[3]);
+
+    const Sum = struct {
+        fn add(total: *std.atomic.Value(usize), i: usize) Error!void {
+            _ = total.fetchAdd(i, .monotonic);
+        }
+    };
+    var total = std.atomic.Value(usize).init(0);
+    try par.forEach(100, &total, Sum.add);
+    try std.testing.expectEqual(@as(usize, 4950), total.load(.acquire));
+
+    const Rows = struct {
+        fn fill(rows: []u8, start: usize, end: usize) Error!void {
+            for (rows[start..end]) |*r| r.* += 1;
+        }
+    };
+    var rows: [37]u8 = @splat(0);
+    try par.forStrips(rows.len, 5, @as([]u8, &rows), Rows.fill);
+    for (rows) |r| try std.testing.expectEqual(@as(u8, 1), r);
+}

@@ -614,6 +614,7 @@ pub const Frame = struct {
 
 const modular = @import("modular.zig");
 const features = @import("features.zig");
+const parallel = @import("parallel.zig");
 
 /// Dequantisation factors of the LF channels; also the Modular XYB scale.
 pub const LfChannelDequant = struct {
@@ -726,8 +727,35 @@ fn readGlobalModular(allocator: std.mem.Allocator, br: *BitReader, header: *cons
     return .{ .image = modular_image, .global_tree = global_tree, .lf_dequant = .{} };
 }
 
+/// The Modular groups of a frame, decoded from their own sections (or from
+/// the single section of a one-group frame).
+const ModularGroupTask = struct {
+    frame: *const Frame,
+    single_reader: ?*BitReader,
+    allocator: std.mem.Allocator,
+    groups: *modular.Groups,
+    global_tree: ?*const modular.MaTree,
+    num_lf_groups: u32,
+    num_groups: u32,
+
+    fn lfGroup(t: ModularGroupTask, idx: usize) Error!void {
+        var storage: BitReader = undefined;
+        const br = sectionReader(t.frame, t.single_reader, &storage, .{ .lf_group = @intCast(idx) });
+        try t.groups.lf_groups[idx].decodeGroup(t.allocator, br, t.global_tree, @intCast(1 + t.num_lf_groups + idx));
+    }
+
+    fn passGroup(t: ModularGroupTask, i: usize) Error!void {
+        const pass_idx = i / t.num_groups;
+        const group_idx = i % t.num_groups;
+        var storage: BitReader = undefined;
+        const br = sectionReader(t.frame, t.single_reader, &storage, .{ .pass_group = .{ .pass = @intCast(pass_idx), .group = @intCast(group_idx) } });
+        const stream_index: u32 = @intCast(1 + 3 * t.num_lf_groups + 17 + pass_idx * t.num_groups + group_idx);
+        try t.groups.pass_groups[pass_idx][group_idx].decodeGroup(t.allocator, br, t.global_tree, stream_index);
+    }
+};
+
 /// Decodes every section of a Modular frame.
-pub fn decodeModular(self: *const Frame, allocator: std.mem.Allocator, image: *const headers.ImageHeader) Error!ModularFrame {
+pub fn decodeModular(self: *const Frame, allocator: std.mem.Allocator, image: *const headers.ImageHeader, par: parallel.Parallel) Error!ModularFrame {
     const header = &self.header;
     if (header.encoding != .modular) return Error.Unsupported;
 
@@ -761,26 +789,18 @@ pub fn decodeModular(self: *const Frame, allocator: std.mem.Allocator, image: *c
     var groups = try result.image.prepareGroups(allocator, modular_shifts, num_lf_groups, num_groups);
     defer groups.deinit(allocator);
 
-    // LfGroups.
-    for (groups.lf_groups, 0..) |*group, idx| {
-        if (!single) {
-            section_reader = BitReader.init(self.section(.{ .lf_group = @intCast(idx) }));
-            br = &section_reader;
-        }
-        try group.decodeGroup(allocator, br, result.global_tree, @intCast(1 + num_lf_groups + idx));
-    }
-
-    // HfGlobal is empty for Modular frames. Pass groups follow.
-    for (groups.pass_groups, 0..) |pass, pass_idx| {
-        for (pass, 0..) |*group, group_idx| {
-            if (!single) {
-                section_reader = BitReader.init(self.section(.{ .pass_group = .{ .pass = @intCast(pass_idx), .group = @intCast(group_idx) } }));
-                br = &section_reader;
-            }
-            const stream_index: u32 = @intCast(1 + 3 * num_lf_groups + 17 + pass_idx * num_groups + group_idx);
-            try group.decodeGroup(allocator, br, result.global_tree, stream_index);
-        }
-    }
+    // LfGroups, then (HfGlobal being empty for Modular frames) the pass groups.
+    const task = ModularGroupTask{
+        .frame = self,
+        .single_reader = if (single) &all_reader else null,
+        .allocator = allocator,
+        .groups = &groups,
+        .global_tree = result.global_tree,
+        .num_lf_groups = num_lf_groups,
+        .num_groups = num_groups,
+    };
+    try par.forEach(groups.lf_groups.len, task, ModularGroupTask.lfGroup);
+    try par.forEach(groups.pass_groups.len * num_groups, task, ModularGroupTask.passGroup);
 
     try result.image.finish(allocator);
     return result;
@@ -808,7 +828,8 @@ const LfGroupData = struct {
 /// The decoded samples of a VarDCT frame.
 pub const VarDctFrame = struct {
     /// Colour samples in X, Y, B (or Cb, Y, Cr) order, each plane at the
-    /// channel's block-rounded, possibly subsampled size.
+    /// channel's block-rounded, possibly subsampled size, in the buffers
+    /// that held the quantised coefficients.
     planes: [3]FloatPlane,
     /// The extra channels, decoded as a Modular image.
     extra: ModularFrame,
@@ -824,6 +845,193 @@ pub const VarDctFrame = struct {
         allocator.free(self.lf_groups);
         self.lf_global.deinit(allocator);
         self.* = undefined;
+    }
+};
+
+fn sectionReader(frame_ptr: *const Frame, single_reader: ?*BitReader, storage: *BitReader, kind: SectionKind) *BitReader {
+    if (single_reader) |r| return r;
+    storage.* = BitReader.init(frame_ptr.section(kind));
+    return storage;
+}
+
+/// An LF group of a VarDCT frame: its LF coefficients (unless an LF frame
+/// provides them), the Modular part of the extra channels and the HF
+/// metadata, with the LF samples dequantised into the LF image.
+const LfGroupTask = struct {
+    frame: *const Frame,
+    single_reader: ?*BitReader,
+    allocator: std.mem.Allocator,
+    image: *const headers.ImageHeader,
+    lf_groups: []LfGroupData,
+    modular_groups: []modular.Subimage,
+    global_tree: ?*const modular.MaTree,
+    lf_global: *const vardct.LfGlobalVarDct,
+    lf_dequant: LfChannelDequant,
+    lf_xyb: *[3]FloatPlane,
+    shifts: [3]vardct.ChannelShift,
+    use_lf_frame: bool,
+    has_extra: bool,
+
+    fn run(t: LfGroupTask, idx: usize) Error!void {
+        const header = &t.frame.header;
+        const metadata = &t.image.metadata;
+        const num_lf_groups = header.numLfGroups();
+        const epf = &header.restoration_filter.epf;
+        var reader: BitReader = undefined;
+        const br = sectionReader(t.frame, t.single_reader, &reader, .{ .lf_group = @intCast(idx) });
+        const group = &t.lf_groups[idx];
+        const lf_size = header.lfGroupSize(@intCast(idx));
+        if (!t.use_lf_frame) {
+            group.lf_coeff = try vardct.LfCoeff.read(t.allocator, br, @intCast(idx), lf_size[0], lf_size[1], header.jpeg_upsampling, metadata.bit_depth.bitsPerSample(), t.global_tree);
+        }
+        if (t.has_extra) try t.modular_groups[idx].decodeGroup(t.allocator, br, t.global_tree, @intCast(1 + num_lf_groups + idx));
+        group.hf_meta = try vardct.HfMetadata.read(
+            t.allocator,
+            br,
+            num_lf_groups,
+            @intCast(idx),
+            lf_size[0],
+            lf_size[1],
+            header.jpeg_upsampling,
+            metadata.bit_depth.bitsPerSample(),
+            t.global_tree,
+            if (epf.enabled()) .{ .quant_mul = epf.sigma.quant_mul, .sharp_lut = epf.sharp_lut } else null,
+            t.lf_global.quantizer.global_scale,
+        );
+
+        // Dequantise the LF samples into the LF image.
+        if (group.lf_coeff) |*lf_coeff| {
+            const group_dim: usize = header.groupDim();
+            const lf_groups_per_row: usize = header.lfGroupsPerRow();
+            const lf_x = idx % lf_groups_per_row;
+            const lf_y = idx / lf_groups_per_row;
+            const m_lf = [3]f32{ t.lf_dequant.m_x_lf, t.lf_dequant.m_y_lf, t.lf_dequant.m_b_lf };
+            for (0..3) |c| {
+                const left = (lf_x * group_dim) >> t.shifts[c].hshift;
+                const top = (lf_y * group_dim) >> t.shifts[c].vshift;
+                const channel = lf_coeff.lf_quant[c];
+                const out = t.lf_xyb[c].view().sub(left, top, channel.width, channel.height);
+                vardct.copyLfDequant(out, t.lf_global.quantizer, m_lf[c], channel.view(), lf_coeff.extra_precision);
+            }
+        }
+    }
+};
+
+/// A group of a VarDCT frame: the HF coefficients of every pass, the Modular
+/// part of the extra channels, then dequantisation, chroma-from-luma and the
+/// inverse transforms into the sample planes.
+const GroupTask = struct {
+    frame: *const Frame,
+    single_reader: ?*BitReader,
+    allocator: std.mem.Allocator,
+    image: *const headers.ImageHeader,
+    lf_groups: []const LfGroupData,
+    pass_groups: [][]modular.Subimage,
+    global_tree: ?*const modular.MaTree,
+    lf_global: *const vardct.LfGlobalVarDct,
+    hf_global: *const vardct.HfGlobal,
+    /// Quantised coefficients, dequantised in place into float samples.
+    coeffs: *[3]IntPlane,
+    lf_xyb: *const [3]FloatPlane,
+    shifts: [3]vardct.ChannelShift,
+    has_extra: bool,
+    subsampled: bool,
+
+    fn run(t: GroupTask, group_idx: usize) Error!void {
+        const header = &t.frame.header;
+        const metadata = &t.image.metadata;
+        const jpeg_upsampling = header.jpeg_upsampling;
+        const num_lf_groups = header.numLfGroups();
+        const num_groups = header.numGroups();
+        const group_dim: usize = header.groupDim();
+        const group_dim_blocks = group_dim / 8;
+        const groups_per_row: usize = header.groupsPerRow();
+        const lf_groups_per_row: usize = header.lfGroupsPerRow();
+        const group_x = group_idx % groups_per_row;
+        const group_y = group_idx / groups_per_row;
+        const lf_group_idx = (group_y / 8) * lf_groups_per_row + group_x / 8;
+        const hf_meta = &t.lf_groups[lf_group_idx].hf_meta.?;
+        const block_left = (group_x % 8) * group_dim_blocks;
+        const block_top = (group_y % 8) * group_dim_blocks;
+        const block_width = @min(hf_meta.block_width - block_left, group_dim_blocks);
+        const block_height = @min(hf_meta.block_height - block_top, group_dim_blocks);
+
+        const lf_coeff: ?*const vardct.LfCoeff = if (t.lf_groups[lf_group_idx].lf_coeff) |*c| c else null;
+        var coeff_views: [3]grid.View(i32) = undefined;
+        var sample_views: [3]grid.View(f32) = undefined;
+        var lf_views: [3]grid.View(f32) = undefined;
+        var lf_quant_views: [3]grid.View(i32) = undefined;
+        for (0..3) |c| {
+            const x0 = (group_x * group_dim) >> t.shifts[c].hshift;
+            const y0 = (group_y * group_dim) >> t.shifts[c].vshift;
+            const dims = t.shifts[c].shiftSize(jpeg_upsampling, @intCast(block_width), @intCast(block_height));
+            coeff_views[c] = t.coeffs[c].view().sub(x0, y0, dims[0] * 8, dims[1] * 8);
+            sample_views[c] = .{ .ptr = @ptrCast(coeff_views[c].ptr), .width = coeff_views[c].width, .height = coeff_views[c].height, .stride = coeff_views[c].stride };
+            lf_views[c] = t.lf_xyb[c].view().sub(x0 / 8, y0 / 8, dims[0], dims[1]);
+            if (lf_coeff) |lfc| {
+                lf_quant_views[c] = lfc.lf_quant[c].view().sub(block_left >> t.shifts[c].hshift, block_top >> t.shifts[c].vshift, dims[0], dims[1]);
+            }
+        }
+
+        // Coefficients accumulate over the passes from zero.
+        for (coeff_views) |view| {
+            for (0..view.height) |y| @memset(view.row(y), 0);
+        }
+        for (0..header.passes.num_passes) |pass_idx| {
+            var reader: BitReader = undefined;
+            const br = sectionReader(t.frame, t.single_reader, &reader, .{ .pass_group = .{ .pass = @intCast(pass_idx), .group = @intCast(group_idx) } });
+            const coeff_shift = if (pass_idx < header.passes.num_passes - 1) header.passes.shift[pass_idx] else 0;
+            try vardct.decodeHfCoefficients(t.allocator, br, .{
+                .hf_global = t.hf_global,
+                .hf_block_ctx = &t.lf_global.hf_block_ctx,
+                .hf_meta = hf_meta,
+                .block_left = block_left,
+                .block_top = block_top,
+                .block_width = block_width,
+                .block_height = block_height,
+                .jpeg_upsampling = jpeg_upsampling,
+                .lf_quant = if (lf_coeff != null) lf_quant_views else null,
+                .pass_idx = pass_idx,
+                .coeff_shift = coeff_shift,
+            }, coeff_views);
+            if (t.has_extra) {
+                const stream_index: u32 = @intCast(1 + 3 * num_lf_groups + 17 + pass_idx * num_groups + group_idx);
+                try t.pass_groups[pass_idx][group_idx].decodeGroup(t.allocator, br, t.global_tree, stream_index);
+            }
+        }
+
+        vardct.dequantHfVarblock(coeff_views, sample_views, hf_meta, block_left, block_top, block_width, block_height, jpeg_upsampling, .{
+            .quantizer = t.lf_global.quantizer,
+            .dequant_matrices = &t.hf_global.dequant_matrices,
+            .oim = &metadata.opsin_inverse_matrix,
+            .x_qm_scale = header.x_qm_scale,
+            .b_qm_scale = header.b_qm_scale,
+        });
+        if (!t.subsampled) {
+            const cfl_x = (group_x % 8) * group_dim / 64;
+            const cfl_y = (group_y % 8) * group_dim / 64;
+            const gw = (sample_views[0].width + 63) / 64;
+            const gh = (sample_views[0].height + 63) / 64;
+            const x_from_y = hf_meta.x_from_y.view().sub(cfl_x, cfl_y, gw, gh);
+            const b_from_y = hf_meta.b_from_y.view().sub(cfl_x, cfl_y, gw, gh);
+            vardct.chromaFromLumaHf(sample_views, x_from_y, b_from_y, t.lf_global.lf_chan_corr);
+        }
+        // Scratch for the transforms of the group's largest varblock.
+        var max_block: usize = 64;
+        for (block_top..block_top + block_height) |by| {
+            for (block_left..block_left + block_width) |bx| {
+                switch (hf_meta.block(bx, by)) {
+                    .data => |d| {
+                        const size = d.dct_select.blockSize();
+                        max_block = @max(max_block, @as(usize, size[0]) * size[1] * 64);
+                    },
+                    else => {},
+                }
+            }
+        }
+        const scratch = try t.allocator.alloc(f32, max_block);
+        defer t.allocator.free(scratch);
+        vardct.transformWithLf(lf_views, sample_views, hf_meta, block_left, block_top, block_width, block_height, jpeg_upsampling, scratch);
     }
 };
 
@@ -844,7 +1052,7 @@ fn roundedBlockSize(header: *const FrameHeader) [2]usize {
 
 /// Decodes every section of a VarDCT frame. `lf_frame` holds the X, Y and B
 /// samples of the stored LF frame when the frame header asks for one.
-pub fn decodeVarDct(self: *const Frame, allocator: std.mem.Allocator, image: *const headers.ImageHeader, lf_frame: ?[3]grid.View(f32)) Error!VarDctFrame {
+pub fn decodeVarDct(self: *const Frame, allocator: std.mem.Allocator, image: *const headers.ImageHeader, lf_frame: ?[3]grid.View(f32), par: parallel.Parallel) Error!VarDctFrame {
     const header = &self.header;
     const metadata = &image.metadata;
     if (header.encoding != .vardct) return Error.Unsupported;
@@ -875,7 +1083,6 @@ pub fn decodeVarDct(self: *const Frame, allocator: std.mem.Allocator, image: *co
     const num_lf_groups = header.numLfGroups();
     const num_groups = header.numGroups();
     const num_passes = header.passes.num_passes;
-    const group_dim: usize = header.groupDim();
     const jpeg_upsampling = header.jpeg_upsampling;
     var subsampled = false;
     for (jpeg_upsampling) |j| {
@@ -884,24 +1091,23 @@ pub fn decodeVarDct(self: *const Frame, allocator: std.mem.Allocator, image: *co
     var shifts: [3]vardct.ChannelShift = undefined;
     for (&shifts, 0..) |*s, idx| s.* = vardct.ChannelShift.fromJpegUpsampling(jpeg_upsampling, idx);
 
-    // Planes: the LF image, the quantised coefficients and the output samples.
+    // Planes: the LF image and the quantised coefficients, which are
+    // dequantised in place into the output samples.
     const rounded = roundedBlockSize(header);
     var block_dims: [3][2]usize = undefined;
     var lf_xyb: [3]FloatPlane = undefined;
     var coeffs: [3]IntPlane = undefined;
-    var planes: [3]FloatPlane = undefined;
     lf_xyb = @splat(FloatPlane.empty);
     coeffs = @splat(IntPlane.empty);
-    planes = @splat(FloatPlane.empty);
     defer for (&lf_xyb) |*p| p.deinit(allocator);
-    defer for (&coeffs) |*p| p.deinit(allocator);
-    errdefer for (&planes) |*p| p.deinit(allocator);
+    errdefer for (&coeffs) |*p| p.deinit(allocator);
     for (0..3) |c| {
         const dims = shifts[c].shiftSize(jpeg_upsampling, @intCast(rounded[0]), @intCast(rounded[1]));
         block_dims[c] = .{ dims[0], dims[1] };
-        lf_xyb[c] = try FloatPlane.init(allocator, dims[0], dims[1]);
-        coeffs[c] = try IntPlane.init(allocator, dims[0] * 8, dims[1] * 8);
-        planes[c] = try FloatPlane.init(allocator, dims[0] * 8, dims[1] * 8);
+        // Every sample is written: the LF image by the LF groups, the
+        // coefficients (zeroed per group before accumulation) by the group tasks.
+        lf_xyb[c] = try FloatPlane.initUndefined(allocator, dims[0], dims[1]);
+        coeffs[c] = try IntPlane.initUndefined(allocator, dims[0] * 8, dims[1] * 8);
     }
 
     var shifts_buf: [MAX_DOWNSAMPLING_PASSES + 1]PassShift = undefined;
@@ -921,46 +1127,22 @@ pub fn decodeVarDct(self: *const Frame, allocator: std.mem.Allocator, image: *co
     }
     @memset(lf_groups, .{});
     lf_built = lf_groups.len;
-    const epf = &header.restoration_filter.epf;
-    const lf_groups_per_row: usize = header.lfGroupsPerRow();
-    for (lf_groups, 0..) |*group, idx| {
-        if (!single) {
-            section_reader = BitReader.init(self.section(.{ .lf_group = @intCast(idx) }));
-            br = &section_reader;
-        }
-        const lf_size = header.lfGroupSize(@intCast(idx));
-        if (!use_lf_frame) {
-            group.lf_coeff = try vardct.LfCoeff.read(allocator, br, @intCast(idx), lf_size[0], lf_size[1], jpeg_upsampling, metadata.bit_depth.bitsPerSample(), global_tree);
-        }
-        if (has_extra) try groups.lf_groups[idx].decodeGroup(allocator, br, global_tree, @intCast(1 + num_lf_groups + idx));
-        group.hf_meta = try vardct.HfMetadata.read(
-            allocator,
-            br,
-            num_lf_groups,
-            @intCast(idx),
-            lf_size[0],
-            lf_size[1],
-            jpeg_upsampling,
-            metadata.bit_depth.bitsPerSample(),
-            global_tree,
-            if (epf.enabled()) .{ .quant_mul = epf.sigma.quant_mul, .sharp_lut = epf.sharp_lut } else null,
-            lf_global.quantizer.global_scale,
-        );
-
-        // Dequantise the LF samples into the LF image.
-        if (group.lf_coeff) |*lf_coeff| {
-            const lf_x = idx % lf_groups_per_row;
-            const lf_y = idx / lf_groups_per_row;
-            const m_lf = [3]f32{ lf_dequant.m_x_lf, lf_dequant.m_y_lf, lf_dequant.m_b_lf };
-            for (0..3) |c| {
-                const left = (lf_x * group_dim) >> shifts[c].hshift;
-                const top = (lf_y * group_dim) >> shifts[c].vshift;
-                const channel = lf_coeff.lf_quant[c];
-                const out = lf_xyb[c].view().sub(left, top, channel.width, channel.height);
-                vardct.copyLfDequant(out, lf_global.quantizer, m_lf[c], channel.view(), lf_coeff.extra_precision);
-            }
-        }
-    }
+    const lf_task = LfGroupTask{
+        .frame = self,
+        .single_reader = if (single) &all_reader else null,
+        .allocator = allocator,
+        .image = image,
+        .lf_groups = lf_groups,
+        .modular_groups = groups.lf_groups,
+        .global_tree = global_tree,
+        .lf_global = &lf_global,
+        .lf_dequant = lf_dequant,
+        .lf_xyb = &lf_xyb,
+        .shifts = shifts,
+        .use_lf_frame = use_lf_frame,
+        .has_extra = has_extra,
+    };
+    try par.forEach(lf_groups.len, lf_task, LfGroupTask.run);
 
     if (use_lf_frame) {
         // The LF image comes from the stored LF frame.
@@ -1008,105 +1190,35 @@ pub fn decodeVarDct(self: *const Frame, allocator: std.mem.Allocator, image: *co
     var hf_global = try vardct.HfGlobal.read(allocator, br, metadata.bit_depth.bitsPerSample(), num_lf_groups, num_groups, num_passes, &lf_global.hf_block_ctx, global_tree, used_transforms);
     defer hf_global.deinit(allocator);
 
-    // Pass groups: HF coefficients, then the Modular part of the extra channels.
-    const groups_per_row: usize = header.groupsPerRow();
-    const group_dim_blocks = group_dim / 8;
-    for (0..num_passes) |pass_idx| {
-        for (0..num_groups) |group_idx| {
-            if (!single) {
-                section_reader = BitReader.init(self.section(.{ .pass_group = .{ .pass = @intCast(pass_idx), .group = @intCast(group_idx) } }));
-                br = &section_reader;
-            }
-            const group_x = group_idx % groups_per_row;
-            const group_y = group_idx / groups_per_row;
-            const lf_group_idx = (group_y / 8) * lf_groups_per_row + group_x / 8;
-            const hf_meta = &lf_groups[lf_group_idx].hf_meta.?;
-            const block_left = (group_x % 8) * group_dim_blocks;
-            const block_top = (group_y % 8) * group_dim_blocks;
-            const block_width = @min(hf_meta.block_width - block_left, group_dim_blocks);
-            const block_height = @min(hf_meta.block_height - block_top, group_dim_blocks);
-
-            const lf_coeff: ?*const vardct.LfCoeff = if (lf_groups[lf_group_idx].lf_coeff) |*c| c else null;
-            var coeff_views: [3]grid.View(i32) = undefined;
-            var lf_quant_views: [3]grid.View(i32) = undefined;
-            for (0..3) |c| {
-                const x0 = (group_x * group_dim) >> shifts[c].hshift;
-                const y0 = (group_y * group_dim) >> shifts[c].vshift;
-                const dims = shifts[c].shiftSize(jpeg_upsampling, @intCast(block_width), @intCast(block_height));
-                coeff_views[c] = coeffs[c].view().sub(x0, y0, dims[0] * 8, dims[1] * 8);
-                if (lf_coeff) |lfc| {
-                    lf_quant_views[c] = lfc.lf_quant[c].view().sub(block_left >> shifts[c].hshift, block_top >> shifts[c].vshift, dims[0], dims[1]);
-                }
-            }
-            const coeff_shift = if (pass_idx < header.passes.num_passes - 1) header.passes.shift[pass_idx] else 0;
-            try vardct.decodeHfCoefficients(allocator, br, .{
-                .hf_global = &hf_global,
-                .hf_block_ctx = &lf_global.hf_block_ctx,
-                .hf_meta = hf_meta,
-                .block_left = block_left,
-                .block_top = block_top,
-                .block_width = block_width,
-                .block_height = block_height,
-                .jpeg_upsampling = jpeg_upsampling,
-                .lf_quant = if (lf_coeff != null) lf_quant_views else null,
-                .pass_idx = pass_idx,
-                .coeff_shift = coeff_shift,
-            }, coeff_views);
-
-            if (has_extra) {
-                const stream_index: u32 = @intCast(1 + 3 * num_lf_groups + 17 + pass_idx * num_groups + group_idx);
-                try groups.pass_groups[pass_idx][group_idx].decodeGroup(allocator, br, global_tree, stream_index);
-            }
-        }
-    }
-
-    // Dequantise, chroma-from-luma and inverse transforms, per group.
-    // Scratch for the transforms of the largest (256x256) varblocks.
-    const scratch = try allocator.alloc(f32, 256 * 256);
-    defer allocator.free(scratch);
-    for (0..num_groups) |group_idx| {
-        const group_x = group_idx % groups_per_row;
-        const group_y = group_idx / groups_per_row;
-        const lf_group_idx = (group_y / 8) * lf_groups_per_row + group_x / 8;
-        const hf_meta = &lf_groups[lf_group_idx].hf_meta.?;
-        const block_left = (group_x % 8) * group_dim_blocks;
-        const block_top = (group_y % 8) * group_dim_blocks;
-        const block_width = @min(hf_meta.block_width - block_left, group_dim_blocks);
-        const block_height = @min(hf_meta.block_height - block_top, group_dim_blocks);
-
-        var coeff_views: [3]grid.View(i32) = undefined;
-        var sample_views: [3]grid.View(f32) = undefined;
-        var lf_views: [3]grid.View(f32) = undefined;
-        for (0..3) |c| {
-            const x0 = (group_x * group_dim) >> shifts[c].hshift;
-            const y0 = (group_y * group_dim) >> shifts[c].vshift;
-            const dims = shifts[c].shiftSize(jpeg_upsampling, @intCast(block_width), @intCast(block_height));
-            coeff_views[c] = coeffs[c].view().sub(x0, y0, dims[0] * 8, dims[1] * 8);
-            sample_views[c] = planes[c].view().sub(x0, y0, dims[0] * 8, dims[1] * 8);
-            lf_views[c] = lf_xyb[c].view().sub(x0 / 8, y0 / 8, dims[0], dims[1]);
-        }
-
-        vardct.dequantHfVarblock(coeff_views, sample_views, hf_meta, block_left, block_top, block_width, block_height, jpeg_upsampling, .{
-            .quantizer = lf_global.quantizer,
-            .dequant_matrices = &hf_global.dequant_matrices,
-            .oim = &metadata.opsin_inverse_matrix,
-            .x_qm_scale = header.x_qm_scale,
-            .b_qm_scale = header.b_qm_scale,
-        });
-        if (!subsampled) {
-            const cfl_x = (group_x % 8) * group_dim / 64;
-            const cfl_y = (group_y % 8) * group_dim / 64;
-            const gw = (sample_views[0].width + 63) / 64;
-            const gh = (sample_views[0].height + 63) / 64;
-            const x_from_y = hf_meta.x_from_y.view().sub(cfl_x, cfl_y, gw, gh);
-            const b_from_y = hf_meta.b_from_y.view().sub(cfl_x, cfl_y, gw, gh);
-            vardct.chromaFromLumaHf(sample_views, x_from_y, b_from_y, lf_global.lf_chan_corr);
-        }
-        vardct.transformWithLf(lf_views, sample_views, hf_meta, block_left, block_top, block_width, block_height, jpeg_upsampling, scratch);
-    }
+    // Per group: the HF coefficients of every pass and the Modular part of
+    // the extra channels, then dequantisation, chroma-from-luma and the
+    // inverse transforms.
+    const group_task = GroupTask{
+        .frame = self,
+        .single_reader = if (single) &all_reader else null,
+        .allocator = allocator,
+        .image = image,
+        .lf_groups = lf_groups,
+        .pass_groups = groups.pass_groups,
+        .global_tree = global_tree,
+        .lf_global = &lf_global,
+        .hf_global = &hf_global,
+        .coeffs = &coeffs,
+        .lf_xyb = &lf_xyb,
+        .shifts = shifts,
+        .has_extra = has_extra,
+        .subsampled = subsampled,
+    };
+    try par.forEach(num_groups, group_task, GroupTask.run);
 
     if (has_extra) try extra.image.finish(allocator);
 
+    // The coefficient buffers now hold the samples.
+    var planes: [3]FloatPlane = undefined;
+    for (&planes, &coeffs) |*p, *c| {
+        p.* = .{ .data = @ptrCast(c.data), .width = c.width, .height = c.height };
+        c.* = IntPlane.empty;
+    }
     const result = VarDctFrame{ .planes = planes, .extra = extra, .lf_global = lf_global, .lf_groups = lf_groups, .features = frame_features };
     frame_features = .{};
     return result;

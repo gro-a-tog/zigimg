@@ -269,3 +269,34 @@ test "JPEG XL: animations" {
     try expectAnimation("animation_64x48", 64, 48, 15, 0.04, 0);
     try expectAnimation("animation_lossy_64x48", 64, 48, 15, 0.04, 1);
 }
+
+//------------------------------------------------------------------------------
+// Multithreaded decoding
+
+/// Decodes with concurrent groups and filter strips and expects exactly the
+/// samples of the serial decode.
+fn expectThreadedMatches(comptime name: []const u8) !void {
+    const data = @embedFile("../fixtures/jxl/" ++ name ++ ".jxl");
+    var serial = try Image.fromMemory(helpers.zigimg_test_allocator, data);
+    defer serial.deinit(helpers.zigimg_test_allocator);
+
+    var threaded = std.Io.Threaded.init(helpers.zigimg_test_allocator, .{ .async_limit = .limited(4) });
+    defer threaded.deinit();
+    var decoder = try jxl.Decoder.init(helpers.zigimg_test_allocator, data, .{ .io = threaded.io(), .max_threads = 4 });
+    defer decoder.deinit();
+    var image = try decoder.decode();
+    defer image.deinit(helpers.zigimg_test_allocator);
+    try helpers.expectEq(image.width, serial.width);
+    try helpers.expectEq(image.height, serial.height);
+    try std.testing.expectEqualSlices(u8, serial.pixels.asConstBytes(), image.pixels.asConstBytes());
+}
+
+test "JPEG XL: threaded decoding matches serial decoding" {
+    try expectThreadedMatches("lossless_photo_300x200");
+    try expectThreadedMatches("lossless_group_order_300x200");
+    try expectThreadedMatches("lossy_photo_300x200");
+    try expectThreadedMatches("lossy_epf3_64x48");
+    try expectThreadedMatches("lossy_progressive_300x200");
+    try expectThreadedMatches("lossy_resampling2_256x256");
+    try expectThreadedMatches("animation_64x48");
+}

@@ -12,6 +12,7 @@ const filters = @import("filters.zig");
 const frame = @import("frame.zig");
 const grid = @import("grid.zig");
 const headers = @import("headers.zig");
+const parallel = @import("parallel.zig");
 const vardct = @import("vardct.zig");
 
 pub const Error = Image.ReadError;
@@ -99,7 +100,7 @@ pub const RenderedFrame = struct {
             allocator.free(channels);
         }
         for (channels, self.channels) |*dst, *src| {
-            dst.* = try FloatPlane.init(allocator, src.width, src.height);
+            dst.* = try FloatPlane.initUndefined(allocator, src.width, src.height);
             @memcpy(dst.data, src.data);
             built += 1;
         }
@@ -136,7 +137,7 @@ pub const FrameImage = struct {
 
 /// Converts an integer channel to floats in the nominal 0..1 range.
 fn channelToFloat(allocator: std.mem.Allocator, src: *const Plane, depth: headers.BitDepth) Error!FloatPlane {
-    var dst = try FloatPlane.init(allocator, src.width, src.height);
+    var dst = try FloatPlane.initUndefined(allocator, src.width, src.height);
     errdefer dst.deinit(allocator);
     if (depth.isFloat()) {
         for (dst.data, src.data) |*d, v| d.* = floatSample(depth, v);
@@ -244,6 +245,7 @@ pub const RenderInput = struct {
     visible_frames: usize = 0,
     invisible_frames: usize = 0,
     filter_input: FilterInput = .{},
+    par: parallel.Parallel = .serial,
 };
 
 /// Upsamples a chroma-subsampled channel to the full colour sample size
@@ -297,32 +299,29 @@ fn upsampleJpegChannel(allocator: std.mem.Allocator, plane: *const FloatPlane, s
 
 /// Runs the Gaborish and edge-preserving filters on the colour planes.
 /// Grayscale frames are filtered as three identical channels.
-fn applyRestorationFilters(allocator: std.mem.Allocator, frame_header: *const frame.FrameHeader, planes: *std.ArrayList(FloatPlane), filter_input: FilterInput) Error!void {
+fn applyRestorationFilters(allocator: std.mem.Allocator, par: parallel.Parallel, frame_header: *const frame.FrameHeader, planes: *std.ArrayList(FloatPlane), filter_input: FilterInput) Error!void {
     const filter = &frame_header.restoration_filter;
     if (!filter.gab.enabled and !filter.epf.enabled()) return;
     const original_channels = planes.items.len;
     while (planes.items.len < 3) {
-        const copy = try FloatPlane.init(allocator, planes.items[0].width, planes.items[0].height);
+        const copy = try FloatPlane.initUndefined(allocator, planes.items[0].width, planes.items[0].height);
         @memcpy(copy.data, planes.items[0].data);
         try planes.append(allocator, copy);
     }
-    if (filter.gab.enabled) {
-        var scratch = try FloatPlane.init(allocator, planes.items[0].width, planes.items[0].height);
-        defer scratch.deinit(allocator);
-        for (planes.items[0..3], filter.gab.weights) |*p, weights| {
-            try filters.gaborish(allocator, p.view(), scratch.view(), weights);
-            std.mem.swap(FloatPlane, p, &scratch);
-        }
-    }
-    if (filter.epf.enabled()) {
-        const sigmas = filters.SigmaSource{
-            .grids = filter_input.sigma_grids,
-            .lf_groups_per_row = filter_input.lf_groups_per_row,
-            .group_dim = frame_header.groupDim(),
-            .default_sigma = filter.epf.sigma_for_modular,
-        };
-        try filters.edgePreserving(allocator, .{ &planes.items[0], &planes.items[1], &planes.items[2] }, sigmas, &filter.epf);
-    }
+    const sigmas = filters.SigmaSource{
+        .grids = filter_input.sigma_grids,
+        .lf_groups_per_row = filter_input.lf_groups_per_row,
+        .group_dim = frame_header.groupDim(),
+        .default_sigma = filter.epf.sigma_for_modular,
+    };
+    try filters.restore(
+        allocator,
+        par,
+        .{ &planes.items[0], &planes.items[1], &planes.items[2] },
+        if (filter.gab.enabled) filter.gab.weights else null,
+        if (filter.epf.enabled()) &filter.epf else null,
+        sigmas,
+    );
     while (planes.items.len > original_channels) {
         var p = planes.pop().?;
         p.deinit(allocator);
@@ -334,7 +333,7 @@ fn upsampleTo(allocator: std.mem.Allocator, plane: *FloatPlane, shift: u32, widt
     var up = try filters.upsampleByFactor(allocator, plane.view(), shift, metadata);
     defer up.deinit(allocator);
     if (up.width < width or up.height < height) return Error.InvalidData;
-    var cropped = try FloatPlane.init(allocator, width, height);
+    var cropped = try FloatPlane.initUndefined(allocator, width, height);
     for (0..height) |y| @memcpy(cropped.row(y), up.row(y)[0..width]);
     plane.deinit(allocator);
     plane.* = cropped;
@@ -370,14 +369,14 @@ pub fn renderFrame(allocator: std.mem.Allocator, image_header: *const headers.Im
             p.* = up;
         } else if (p.width != width or p.height != height) {
             if (p.width < width or p.height < height) return Error.InvalidData;
-            var cropped = try FloatPlane.init(allocator, width, height);
+            var cropped = try FloatPlane.initUndefined(allocator, width, height);
             for (0..height) |y| @memcpy(cropped.row(y), p.row(y)[0..width]);
             p.deinit(allocator);
             p.* = cropped;
         }
     }
 
-    try applyRestorationFilters(allocator, frame_header, &planes, input.filter_input);
+    try applyRestorationFilters(allocator, input.par, frame_header, &planes, input.filter_input);
     const num_color = planes.items.len;
 
     // The extra channels as floats, each at its coded size.
@@ -437,22 +436,48 @@ pub fn renderFrame(allocator: std.mem.Allocator, image_header: *const headers.Im
     };
 }
 
+/// Samples handed to one colour conversion task.
+const samples_per_task = 1 << 16;
+
+const ColourTask = struct {
+    channels: [3][]f32,
+    metadata: *const headers.ImageMetadata,
+    encoding: ?headers.ColorEncoding,
+    ycbcr: bool,
+    /// Channels of the output, the same for every chunk.
+    num_color: std.atomic.Value(usize) = .init(3),
+
+    fn run(t: *ColourTask, start: usize, end: usize) Error!void {
+        const r = t.channels[0][start..end];
+        const g = t.channels[1][start..end];
+        const b = t.channels[2][start..end];
+        if (t.ycbcr) {
+            colour.ycbcrToRgb(r, g, b);
+            return;
+        }
+        const encoding = t.encoding orelse return Error.Unsupported;
+        colour.xybToLinearSrgb(r, g, b, &t.metadata.opsin_inverse_matrix, t.metadata.tone_mapping.intensity_target);
+        t.num_color.store(try colour.linearSrgbToEncoding(r, g, b, encoding, t.metadata.tone_mapping), .monotonic);
+    }
+};
+
 /// Converts the colour channels of a rendered frame from XYB or YCbCr to
 /// the output colour encoding. Grayscale output keeps a single channel.
-pub fn convertColour(allocator: std.mem.Allocator, image_header: *const headers.ImageHeader, frame_header: *const frame.FrameHeader, rendered: *RenderedFrame, output: ?headers.ColorEncoding) Error!void {
+pub fn convertColour(allocator: std.mem.Allocator, par: parallel.Parallel, image_header: *const headers.ImageHeader, frame_header: *const frame.FrameHeader, rendered: *RenderedFrame, output: ?headers.ColorEncoding) Error!void {
     if (rendered.ct_done) return;
     const metadata = &image_header.metadata;
     const channels = rendered.channels;
     var num_color = rendered.num_color;
-    if (frame_header.do_ycbcr) {
+    if (frame_header.do_ycbcr or metadata.xyb_encoded) {
         if (num_color != 3) return Error.InvalidData;
-        colour.ycbcrToRgb(channels[0].data, channels[1].data, channels[2].data);
-        if (metadata.isGrayscale()) num_color = 1;
-    } else if (metadata.xyb_encoded) {
-        if (num_color != 3) return Error.InvalidData;
-        const encoding = output orelse return Error.Unsupported;
-        colour.xybToLinearSrgb(channels[0].data, channels[1].data, channels[2].data, &metadata.opsin_inverse_matrix, metadata.tone_mapping.intensity_target);
-        num_color = try colour.linearSrgbToEncoding(channels[0].data, channels[1].data, channels[2].data, encoding, metadata.tone_mapping);
+        var task = ColourTask{
+            .channels = .{ channels[0].data, channels[1].data, channels[2].data },
+            .metadata = metadata,
+            .encoding = output,
+            .ycbcr = frame_header.do_ycbcr,
+        };
+        try par.forStrips(channels[0].data.len, samples_per_task, &task, ColourTask.run);
+        num_color = if (frame_header.do_ycbcr) (if (metadata.isGrayscale()) 1 else 3) else task.num_color.load(.monotonic);
     }
     if (num_color < rendered.num_color) {
         // Drop the unused colour planes and close the gap before the extra channels.
@@ -758,7 +783,7 @@ pub fn modularColourToFloat(allocator: std.mem.Allocator, image_header: *const h
         allocator.free(out);
     }
     for (out, channels[0..num_color]) |*dst, *src| {
-        dst.* = try FloatPlane.init(allocator, src.width, src.height);
+        dst.* = try FloatPlane.initUndefined(allocator, src.width, src.height);
         built += 1;
     }
     if (xyb) {

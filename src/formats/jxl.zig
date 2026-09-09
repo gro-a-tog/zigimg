@@ -23,6 +23,7 @@ pub const filters = @import("jxl/filters.zig");
 pub const frame = @import("jxl/frame.zig");
 pub const grid = @import("jxl/grid.zig");
 pub const modular = @import("jxl/modular.zig");
+pub const parallel = @import("jxl/parallel.zig");
 pub const predictor = @import("jxl/predictor.zig");
 pub const quant_tables = @import("jxl/quant_tables.zig");
 pub const render = @import("jxl/render.zig");
@@ -196,7 +197,8 @@ pub const Container = struct {
 // Public API
 
 pub const Options = struct {
-    /// When set, groups are decoded concurrently on this I/O implementation.
+    /// When set, groups, filter rows and colour conversion run concurrently
+    /// on this I/O implementation; the allocator must then be thread-safe.
     io: ?std.Io = null,
     /// Apply the EXIF orientation of the image header.
     apply_orientation: bool = true,
@@ -228,6 +230,7 @@ pub const Decoder = struct {
     /// Colour encoding of the decoded samples; null when it is only known
     /// through an ICC profile that does not describe a signalled encoding.
     output_encoding: ?headers.ColorEncoding,
+    par: parallel.Parallel,
 
     pub fn init(allocator: std.mem.Allocator, data: []const u8, options: Options) Error!Decoder {
         var container = try Container.parse(allocator, data);
@@ -259,6 +262,7 @@ pub const Decoder = struct {
             .icc_profile = icc_profile,
             .frames_offset = br.bytePosition(),
             .output_encoding = resolveOutputEncoding(&header.metadata, icc_profile, options),
+            .par = parallel.Parallel.init(options.io, options.max_threads),
         };
     }
 
@@ -396,7 +400,7 @@ pub const Decoder = struct {
             if (can_reference and header.save_before_ct) {
                 storeSlot(allocator, &references, header.save_as_reference, try rendered.clone(allocator));
             }
-            try render.convertColour(allocator, &self.header, header, &rendered, self.output_encoding);
+            try render.convertColour(allocator, self.par, &self.header, header, &rendered, self.output_encoding);
 
             // The frame on the image canvas.
             var canvas: render.RenderedFrame = undefined;
@@ -431,7 +435,7 @@ pub const Decoder = struct {
         const meta = &self.header.metadata;
         const header = &current.header;
         if (header.encoding == .modular) {
-            var decoded = try frame.decodeModular(current, allocator, &self.header);
+            var decoded = try frame.decodeModular(current, allocator, &self.header, self.par);
             defer decoded.deinit(allocator);
             const channels = decoded.image.image_channels;
             const num_color = header.encoded_color_channels;
@@ -443,6 +447,7 @@ pub const Decoder = struct {
                 .references = references,
                 .visible_frames = visible_frames,
                 .invisible_frames = invisible_frames,
+                .par = self.par,
             });
         }
 
@@ -452,7 +457,7 @@ pub const Decoder = struct {
             if (lf_frame.num_color != 3 or lf_frame.ct_done) return Error.InvalidData;
             lf_views = .{ lf_frame.channels[0].view(), lf_frame.channels[1].view(), lf_frame.channels[2].view() };
         }
-        var decoded = try frame.decodeVarDct(current, allocator, &self.header, lf_views);
+        var decoded = try frame.decodeVarDct(current, allocator, &self.header, lf_views, self.par);
         defer decoded.deinit(allocator);
         const colour_planes = try allocator.alloc(render.FloatPlane, 3);
         for (colour_planes, &decoded.planes) |*dst, *src| {
@@ -472,6 +477,7 @@ pub const Decoder = struct {
             .visible_frames = visible_frames,
             .invisible_frames = invisible_frames,
             .filter_input = .{ .sigma_grids = sigma_grids, .lf_groups_per_row = header.lfGroupsPerRow() },
+            .par = self.par,
         });
     }
 

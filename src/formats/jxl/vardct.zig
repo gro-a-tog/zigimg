@@ -1428,7 +1428,8 @@ inline fn dequantLanes(in: *const [8]i32, out: *[8]f32, matrix: *const [8]f32, q
     out.* = v * @as(V, matrix.*) * @as(V, @splat(mul));
 }
 
-/// Dequantises the HF coefficients of a group (X, Y, B).
+/// Dequantises the HF coefficients of a group (X, Y, B). `coeff_out` may
+/// alias `coeff_in` sample for sample.
 pub fn dequantHfVarblock(coeff_in: [3]IntGrid, coeff_out: [3]FloatGrid, hf_meta: *const HfMetadata, block_left: usize, block_top: usize, block_width: usize, block_height: usize, jpeg_upsampling: [3]u32, params: DequantParams) void {
     const qm_scale = [3]f32{
         std.math.pow(f32, 0.8, @as(f32, @floatFromInt(@as(i32, @intCast(params.x_qm_scale)) - 2))),
