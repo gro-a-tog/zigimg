@@ -769,6 +769,12 @@ pub const Subimage = struct {
 
             if (tree.singleNode()) |node| {
                 try decodeSingleNode(allocator, br, &reader, dist_multiplier, &state, &self.header.wp_params, target, node);
+            } else if (try TreeLut.build(allocator, &tree)) |lut| {
+                defer allocator.free(lut.clusters);
+                switch (lut.predictor) {
+                    .gradient => try decodeGradientLut(allocator, br, &reader, dist_multiplier, lut.clusters, target),
+                    else => try decodeWeightedLut(allocator, br, &reader, dist_multiplier, lut.clusters, &self.header.wp_params, target),
+                }
             } else {
                 prev_grids.clearRetainingCapacity();
                 var j = i;
@@ -827,6 +833,118 @@ fn decodeFastLossless(br: *BitReader, reader: *entropy.SymbolReader, rle: *RleSt
             const pred = predictor.gradClamped(prev_row[x], w, prev_row[x - 1]);
             w = pred +% try rle.next(br, reader, cluster, mode);
             out_row[x] = w;
+        }
+    }
+}
+
+/// Property values covered by the lookup tables of the fast paths.
+const lut_range: i32 = 512 << 4;
+
+/// A tree that only compares one property, either the gradient (with the
+/// gradient predictor) or the error of the weighted predictor (with that
+/// predictor), turned into the cluster of every clamped property value.
+const TreeLut = struct {
+    clusters: []u8,
+    predictor: Predictor,
+
+    /// Null when the tree is not of that shape or a split value falls
+    /// outside the table.
+    fn build(allocator: std.mem.Allocator, tree: *const FlatTree) Error!?TreeLut {
+        var property: ?u32 = null;
+        var predictor_kind: ?Predictor = null;
+        for (tree.nodes) |node| {
+            switch (node) {
+                .decision => |d| {
+                    if (property) |p| {
+                        if (d.property != p) return null;
+                    } else {
+                        property = d.property;
+                    }
+                    if (d.value < -lut_range - 1 or d.value >= lut_range - 1) return null;
+                },
+                .leaf => |leaf| {
+                    if (leaf.multiplier != 1 or leaf.offset != 0) return null;
+                    if (predictor_kind) |p| {
+                        if (leaf.predictor != p) return null;
+                    } else {
+                        predictor_kind = leaf.predictor;
+                    }
+                },
+            }
+        }
+        const prop = property orelse return null;
+        const pred = predictor_kind orelse return null;
+        const wanted: Predictor = if (prop == 9) .gradient else if (prop == 15) .self_correcting else return null;
+        if (pred != wanted) return null;
+
+        const clusters = try allocator.alloc(u8, 2 * @as(usize, @intCast(lut_range)));
+        errdefer allocator.free(clusters);
+        // Ranges are (begin, end]: a decision sends values above its split left.
+        const Range = struct { begin: i32, end: i32, node: u32 };
+        var stack: std.ArrayList(Range) = .empty;
+        defer stack.deinit(allocator);
+        try stack.append(allocator, .{ .begin = -lut_range - 1, .end = lut_range - 1, .node = 0 });
+        while (stack.pop()) |range| {
+            switch (tree.nodes[range.node]) {
+                .decision => |d| {
+                    try stack.append(allocator, .{ .begin = d.value, .end = range.end, .node = d.left });
+                    try stack.append(allocator, .{ .begin = range.begin, .end = d.value, .node = d.right });
+                },
+                .leaf => |leaf| {
+                    var v = range.begin + 1;
+                    while (v <= range.end) : (v += 1) clusters[@intCast(v + lut_range)] = leaf.cluster;
+                },
+            }
+        }
+        return .{ .clusters = clusters, .predictor = pred };
+    }
+};
+
+inline fn lutIndex(value: i64) usize {
+    return @intCast(std.math.clamp(value, -@as(i64, lut_range), lut_range - 1) + lut_range);
+}
+
+/// Decodes a channel whose tree only looks at the gradient property and
+/// predicts with the clamped gradient.
+fn decodeGradientLut(allocator: std.mem.Allocator, br: *BitReader, reader: *entropy.SymbolReader, dist_multiplier: u32, clusters: []const u8, target: Grid) Error!void {
+    const width = target.width;
+    for (0..target.height) |y| {
+        const row = target.row(y);
+        const prev: ?[]const i32 = if (y > 0) target.row(y - 1) else null;
+        for (0..width) |x| {
+            const left: i32 = if (x > 0) row[x - 1] else if (prev) |p| p[0] else 0;
+            const top: i32 = if (prev) |p| p[x] else left;
+            const topleft: i32 = if (x > 0 and prev != null) prev.?[x - 1] else left;
+            const guess = predictor.gradClamped(top, left, topleft);
+            const cluster = clusters[lutIndex(@as(i64, top) + left - topleft)];
+            const token = try reader.readClustered(allocator, br, cluster, dist_multiplier);
+            row[x] = bit_reader.unpackSigned(token) +% guess;
+        }
+    }
+}
+
+/// Decodes a channel whose tree only looks at the error of the weighted
+/// predictor and predicts with it.
+fn decodeWeightedLut(allocator: std.mem.Allocator, br: *BitReader, reader: *entropy.SymbolReader, dist_multiplier: u32, clusters: []const u8, wp_header: *const WpHeader, target: Grid) Error!void {
+    const width = target.width;
+    var wp = try predictor.SelfCorrecting.init(allocator, @intCast(width), wp_header.*);
+    defer wp.deinit(allocator);
+    for (0..target.height) |y| {
+        const row = target.row(y);
+        const prev: ?[]const i32 = if (y > 0) target.row(y - 1) else null;
+        const prev2: ?[]const i32 = if (y > 1) target.row(y - 2) else null;
+        for (0..width) |x| {
+            const w: i32 = if (x > 0) row[x - 1] else if (prev) |p| p[0] else 0;
+            const n: i32 = if (prev) |p| p[x] else w;
+            const nw: i32 = if (x > 0 and prev != null) prev.?[x - 1] else w;
+            const ne: i32 = if (prev != null and x + 1 < width) prev.?[x + 1] else n;
+            const nn: i32 = if (prev2) |p| p[x] else n;
+            const pred = wp.predict(n, nw, ne, w, nn);
+            const cluster = clusters[lutIndex(pred.max_error)];
+            const token = try reader.readClustered(allocator, br, cluster, dist_multiplier);
+            const value = bit_reader.unpackSigned(token) +% @as(i32, @truncate((pred.prediction + 3) >> 3));
+            row[x] = value;
+            wp.record(pred, value);
         }
     }
 }

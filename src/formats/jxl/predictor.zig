@@ -94,7 +94,7 @@ const div_lookup = blk: {
     break :blk out;
 };
 
-const SelfCorrecting = struct {
+pub const SelfCorrecting = struct {
     width: u32,
     x: u32 = 0,
     y: u32 = 0,
@@ -109,7 +109,24 @@ const SelfCorrecting = struct {
     subpred_err_n_w: [4]u32 = @splat(0),
     subpred_err_ne: [4]u32 = @splat(0),
 
-    fn predict(self: *const SelfCorrecting, n: i32, nw: i32, ne: i32, w: i32, nn: i32) PredictionResult {
+    /// A predictor with its own error rows, for decoders that walk the
+    /// samples themselves.
+    pub fn init(allocator: std.mem.Allocator, width: u32, wp: WpHeader) Error!SelfCorrecting {
+        const true_err_row = try allocator.alloc(i32, width);
+        errdefer allocator.free(true_err_row);
+        const subpred_err_row = try allocator.alloc([4]u32, width);
+        @memset(true_err_row, 0);
+        @memset(subpred_err_row, @splat(0));
+        return .{ .width = width, .true_err_row = true_err_row, .subpred_err_row = subpred_err_row, .wp = wp };
+    }
+
+    pub fn deinit(self: *SelfCorrecting, allocator: std.mem.Allocator) void {
+        allocator.free(self.true_err_row);
+        allocator.free(self.subpred_err_row);
+        self.* = undefined;
+    }
+
+    pub fn predict(self: *const SelfCorrecting, n: i32, nw: i32, ne: i32, w: i32, nn: i32) PredictionResult {
         const wp = self.wp;
         const true_err_w: i64 = self.true_err_w;
         const true_err_nw: i64 = self.true_err_nw;
@@ -166,7 +183,7 @@ const SelfCorrecting = struct {
         return .{ .prediction = prediction, .max_error = @truncate(max_error), .subpred = subpred };
     }
 
-    fn record(self: *SelfCorrecting, pred: PredictionResult, sample: i32) void {
+    pub fn record(self: *SelfCorrecting, pred: PredictionResult, sample: i32) void {
         const sample8 = @as(i64, sample) << 3;
         const true_err = pred.prediction - sample8;
         var subpred_err: [4]u32 = undefined;
