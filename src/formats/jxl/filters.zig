@@ -3,7 +3,8 @@
 //! with its up to three stages.
 //!
 //! Port of jxl-oxide (crates/jxl-render/src/filter); the kernels run on
-//! `@Vector` lanes over rings of rows copied with mirrored borders.
+//! `@Vector` lanes over rings of rows copied with mirrored borders, and the
+//! stages of a strip of rows run in lockstep, filtering the planes in place.
 
 const std = @import("std");
 const Image = @import("../../Image.zig");
@@ -21,6 +22,14 @@ const FloatGrid = grid.View(f32);
 
 const vec_len = std.simd.suggestVectorLength(f32) orelse 4;
 
+/// The pitch, in samples, of rows that kernels read together: whole cache
+/// lines plus one, so that the rows fall into different sets of the L1
+/// cache instead of aliasing each other.
+fn rowPitch(samples: usize) usize {
+    const line = 64 / @sizeOf(f32);
+    return (samples + 2 * line - 1) / (2 * line) * (2 * line) + line;
+}
+
 /// A ring of copies of plane rows with mirrored borders on the left and
 /// right, so that kernels read their taps from plain pointers. Rows are
 /// addressed by their row index; rows outside the plane mirror into it.
@@ -34,7 +43,7 @@ const RowRing = struct {
     capacity: usize,
 
     fn init(allocator: std.mem.Allocator, width: usize, height: usize, border: usize, capacity: usize) Error!RowRing {
-        const stride = width + 2 * border;
+        const stride = rowPitch(width + 2 * border);
         return .{ .data = try allocator.alloc(f32, stride * capacity), .stride = stride, .width = width, .height = height, .border = border, .capacity = capacity };
     }
 
@@ -70,10 +79,19 @@ const RowRing = struct {
     }
 };
 
-/// Loads `n` samples at a signed offset from a padded row pointer.
-inline fn tap(comptime n: usize, row: [*]const f32, comptime dx: i32) @Vector(n, f32) {
-    const p = if (dx >= 0) row + dx else row - @as(usize, -dx);
-    return p[0..n].*;
+/// A padded row pointer moved by a compile-time offset.
+inline fn offsetPtr(row: anytype, comptime dx: i32) @TypeOf(row) {
+    return if (dx >= 0) row + dx else row - @as(usize, -dx);
+}
+
+/// Loads `n` samples starting `dx` after sample `x` of a padded row.
+inline fn tap(comptime n: usize, row: [*]const f32, x: usize, comptime dx: i32) @Vector(n, f32) {
+    return offsetPtr(row + x, dx)[0..n].*;
+}
+
+/// Stores `n` samples starting `dx` after sample `x` of a padded row.
+inline fn store(comptime n: usize, row: [*]f32, x: usize, comptime dx: i32, samples: @Vector(n, f32)) void {
+    offsetPtr(row + x, dx)[0..n].* = samples;
 }
 
 /// Mirrors an offset into `0..len`.
@@ -93,20 +111,20 @@ pub fn mirror(offset: isize, len: usize) usize {
 //------------------------------------------------------------------------------
 // Gaborish
 
-inline fn gaborLanes(comptime n: usize, top: [*]const f32, center: [*]const f32, bottom: [*]const f32, out: [*]f32, weights: [2]f32, global_weight: f32) void {
+inline fn gaborLanes(comptime n: usize, top: [*]const f32, center: [*]const f32, bottom: [*]const f32, out: [*]f32, x: usize, weights: [2]f32, global_weight: f32) void {
     const V = @Vector(n, f32);
-    const sum_side = tap(n, top, 0) + tap(n, center, -1) + tap(n, center, 1) + tap(n, bottom, 0);
-    const sum_diag = tap(n, top, -1) + tap(n, top, 1) + tap(n, bottom, -1) + tap(n, bottom, 1);
-    const result = (tap(n, center, 0) + sum_side * @as(V, @splat(weights[0])) + sum_diag * @as(V, @splat(weights[1]))) * @as(V, @splat(global_weight));
-    out[0..n].* = result;
+    const sum_side = tap(n, top, x, 0) + tap(n, center, x, -1) + tap(n, center, x, 1) + tap(n, bottom, x, 0);
+    const sum_diag = tap(n, top, x, -1) + tap(n, top, x, 1) + tap(n, bottom, x, -1) + tap(n, bottom, x, 1);
+    const result = (tap(n, center, x, 0) + sum_side * @as(V, @splat(weights[0])) + sum_diag * @as(V, @splat(weights[1]))) * @as(V, @splat(global_weight));
+    store(n, out, x, 0, result);
 }
 
 /// One output row of the Gaborish convolution from three padded rows.
 fn gaborRow(top: [*]const f32, center: [*]const f32, bottom: [*]const f32, out: [*]f32, width: usize, weights: [2]f32) void {
     const global_weight = 1.0 / (1.0 + weights[0] * 4.0 + weights[1] * 4.0);
     var x: usize = 0;
-    while (x + vec_len <= width) : (x += vec_len) gaborLanes(vec_len, top + x, center + x, bottom + x, out + x, weights, global_weight);
-    while (x < width) : (x += 1) gaborLanes(1, top + x, center + x, bottom + x, out + x, weights, global_weight);
+    while (x + vec_len <= width) : (x += vec_len) gaborLanes(vec_len, top, center, bottom, out, x, weights, global_weight);
+    while (x < width) : (x += 1) gaborLanes(1, top, center, bottom, out, x, weights, global_weight);
 }
 
 //------------------------------------------------------------------------------
@@ -120,12 +138,31 @@ const epf_kernel_2 = [_]Offset{
     .{ .x = -2, .y = 0 }, .{ .x = -1, .y = 0 },  .{ .x = 1, .y = 0 },  .{ .x = 2, .y = 0 },
     .{ .x = -1, .y = 1 }, .{ .x = 0, .y = 1 },   .{ .x = 1, .y = 1 },  .{ .x = 0, .y = 2 },
 };
-const epf_dist_0 = [_]Offset{ .{ .x = 0, .y = -1 }, .{ .x = 1, .y = 0 }, .{ .x = 0, .y = 0 }, .{ .x = -1, .y = 0 }, .{ .x = 0, .y = 1 } };
-const epf_dist_1 = [_]Offset{ .{ .x = 0, .y = -1 }, .{ .x = 0, .y = 0 }, .{ .x = 0, .y = 1 }, .{ .x = -1, .y = 0 }, .{ .x = 1, .y = 0 } };
-const epf_dist_2 = [_]Offset{.{ .x = 0, .y = 0 }};
+
+/// Half of the stage-0 kernel: every tap of `epf_kernel_2` is one of these
+/// directions or its negation.
+const epf0_directions = [_]Offset{ .{ .x = 0, .y = 1 }, .{ .x = 1, .y = 1 }, .{ .x = -1, .y = 1 }, .{ .x = 0, .y = 2 }, .{ .x = 1, .y = 0 }, .{ .x = 2, .y = 0 } };
+
+const Direction = struct { index: usize, positive: bool };
+
+/// The direction a stage-0 kernel tap lies in.
+fn direction(offset: Offset) Direction {
+    for (epf0_directions, 0..) |d, i| {
+        if (d.x == offset.x and d.y == offset.y) return .{ .index = i, .positive = true };
+        if (d.x == -offset.x and d.y == -offset.y) return .{ .index = i, .positive = false };
+    }
+    unreachable;
+}
 
 /// The farthest tap of any stage: kernel offsets of 2 plus distance offsets of 1.
 const epf_border = 3;
+
+/// Columns of mirrored border the row rings keep: the stage-0 differences
+/// are computed `epf_border` columns out and reach two further.
+const ring_border = epf_border + 2;
+
+/// The padded rows around an output row, per channel.
+const EpfRows = [3][2 * epf_border + 1][*]const f32;
 
 /// Sigma of each 8x8 block of the frame, looked up from the LF groups.
 pub const SigmaSource = struct {
@@ -151,38 +188,178 @@ pub const SigmaSource = struct {
     }
 };
 
-/// Adds a kernel tap to the running sums with the weight of its distance.
-inline fn addTap(comptime n: usize, tap_rows: [3][*]const f32, comptime dx: i32, dist: @Vector(n, f32), mult: @Vector(n, f32), sums: *[3]@Vector(n, f32), sum_weights: *@Vector(n, f32)) void {
+/// The sigma of the samples of one block row and the multipliers of their
+/// distances, computed once per block row of a stage. The multiplier is
+/// larger on the border samples of every block: the outer columns of the
+/// inner rows, and all of the outer rows.
+const SigmaRows = struct {
+    block_row: ?usize = null,
+    sigma: []f32,
+    inner: []f32,
+    border: []f32,
+
+    fn init(allocator: std.mem.Allocator, width: usize) Error!SigmaRows {
+        const data = try allocator.alloc(f32, 3 * width);
+        return .{ .sigma = data[0..width], .inner = data[width .. 2 * width], .border = data[2 * width ..] };
+    }
+
+    fn deinit(self: *SigmaRows, allocator: std.mem.Allocator) void {
+        allocator.free(self.sigma.ptr[0 .. 3 * self.sigma.len]);
+        self.* = undefined;
+    }
+
+    /// The multipliers of row `y`, refreshed when it starts a new block row.
+    fn update(self: *SigmaRows, y: usize, sigmas: SigmaSource, params: *const frame.Epf, step_multiplier: f32) []const f32 {
+        const block_row = y / 8;
+        if (self.block_row == null or self.block_row.? != block_row) {
+            self.block_row = block_row;
+            const neg_inv_sigma_base: f32 = 6.6 * (std.math.sqrt1_2 - 1.0);
+            const inner = step_multiplier;
+            const border = step_multiplier * params.sigma.border_sad_mul;
+            const width = self.sigma.len;
+            var bx: usize = 0;
+            while (bx * 8 < width) : (bx += 1) {
+                const sigma = sigmas.sigma(bx, block_row);
+                const inv = neg_inv_sigma_base / sigma;
+                const x0 = bx * 8;
+                const len = @min(8, width - x0);
+                @memset(self.sigma[x0 .. x0 + len], sigma);
+                @memset(self.border[x0 .. x0 + len], inv * border);
+                const m = self.inner[x0 .. x0 + len];
+                @memset(m, inv * inner);
+                m[0] = inv * border;
+                if (len == 8) m[7] = inv * border;
+            }
+        }
+        return if ((y + 1) & 0b110 == 0) self.border else self.inner;
+    }
+};
+
+/// Adds the kernel tap at (`dx`, `dy`) to the running sums with the weight
+/// of its distance.
+inline fn addTap(comptime n: usize, rows: *const EpfRows, comptime dy: i32, comptime dx: i32, x: usize, dist: @Vector(n, f32), mult: @Vector(n, f32), sums: *[3]@Vector(n, f32), sum_weights: *@Vector(n, f32)) void {
     const V = @Vector(n, f32);
     const weight = @max(@mulAdd(V, dist, mult, @splat(1.0)), @as(V, @splat(0.0)));
     sum_weights.* += weight;
-    inline for (0..3) |c| sums[c] = @mulAdd(V, weight, tap(n, tap_rows[c], dx), sums[c]);
+    inline for (0..3) |c| sums[c] = @mulAdd(V, weight, tap(n, rows[c][epf_border + dy], x, dx), sums[c]);
 }
+
+/// The distances of stage 0, computed incrementally. The distance of a tap
+/// is the sum over the 5-sample cross of the channel-weighted absolute
+/// differences between the samples at the tap's offset, so the differences
+/// of one direction serve every cross they fall in, and the taps in the
+/// opposite direction read the same sums shifted back. Per direction, three
+/// rows of differences and three rows of cross sums are kept.
+const Epf0Distances = struct {
+    diffs: []f32,
+    crosses: []f32,
+    /// Columns computed per row, and the pitch of the rows.
+    columns: usize,
+    stride: usize,
+    /// The next row whose differences are computed.
+    next: isize,
+
+    /// Columns computed on each side of the plane: the crosses of the edge
+    /// taps reach two columns out, their differences one more.
+    const pad = epf_border;
+
+    fn init(allocator: std.mem.Allocator, width: usize, first_row: isize) Error!Epf0Distances {
+        const columns = width + 2 * pad;
+        const stride = rowPitch(columns);
+        const diffs = try allocator.alloc(f32, epf0_directions.len * 3 * stride);
+        errdefer allocator.free(diffs);
+        const crosses = try allocator.alloc(f32, epf0_directions.len * 3 * stride);
+        return .{ .diffs = diffs, .crosses = crosses, .columns = columns, .stride = stride, .next = first_row - epf_border };
+    }
+
+    fn deinit(self: *Epf0Distances, allocator: std.mem.Allocator) void {
+        allocator.free(self.diffs);
+        allocator.free(self.crosses);
+        self.* = undefined;
+    }
+
+    /// Pointer to the first padded column of row `y` of direction `d`.
+    inline fn row(self: *const Epf0Distances, data: []f32, d: usize, y: isize) [*]f32 {
+        const slot: usize = @intCast(@mod(y, 3));
+        return data.ptr + (d * 3 + slot) * self.stride;
+    }
+
+    /// Brings the cross sums up to date for output row `y`, whose padded
+    /// input rows are `rows`; rows are produced in order.
+    fn advance(self: *Epf0Distances, rows: *const EpfRows, y: isize, channel_scale: [3]f32) void {
+        while (self.next <= y + 1) : (self.next += 1) {
+            self.differences(rows, @intCast(self.next - y + epf_border), self.next, channel_scale);
+            if (self.next - 1 >= y - 2) self.crossSums(self.next - 1);
+        }
+    }
+
+    /// The differences of row `y`, which is entry `base` of `rows`.
+    fn differences(self: *Epf0Distances, rows: *const EpfRows, base: usize, y: isize, channel_scale: [3]f32) void {
+        var x: usize = 0;
+        while (x + vec_len <= self.columns) : (x += vec_len) self.differenceLanes(vec_len, rows, base, y, x, channel_scale);
+        while (x < self.columns) : (x += 1) self.differenceLanes(1, rows, base, y, x, channel_scale);
+    }
+
+    inline fn differenceLanes(self: *Epf0Distances, comptime n: usize, rows: *const EpfRows, base: usize, y: isize, x: usize, channel_scale: [3]f32) void {
+        const V = @Vector(n, f32);
+        // Padded column `x` is plane column `x - pad`.
+        var centers: [3]V = undefined;
+        inline for (0..3) |c| centers[c] = tap(n, rows[c][base] - pad, x, 0);
+        inline for (epf0_directions, 0..) |d, i| {
+            var diff: V = @splat(0.0);
+            inline for (0..3) |c| {
+                const sample = tap(n, rows[c][base + @as(usize, @intCast(d.y))] - pad, x, d.x);
+                diff = @mulAdd(V, @abs(sample - centers[c]), @splat(channel_scale[c]), diff);
+            }
+            store(n, self.row(self.diffs, i, y), x, 0, diff);
+        }
+    }
+
+    /// The cross sums of row `y` from the differences of it and its neighbours.
+    fn crossSums(self: *Epf0Distances, y: isize) void {
+        const end = self.columns - 1;
+        for (0..epf0_directions.len) |d| {
+            const above = self.row(self.diffs, d, y - 1);
+            const mid = self.row(self.diffs, d, y);
+            const below = self.row(self.diffs, d, y + 1);
+            const out = self.row(self.crosses, d, y);
+            var x: usize = 1;
+            while (x + vec_len <= end) : (x += vec_len) crossLanes(vec_len, above, mid, below, out, x);
+            while (x < end) : (x += 1) crossLanes(1, above, mid, below, out, x);
+        }
+    }
+
+    inline fn crossLanes(comptime n: usize, above: [*]const f32, mid: [*]const f32, below: [*]const f32, out: [*]f32, x: usize) void {
+        const sum = tap(n, above, x, 0) + tap(n, mid, x, 1) + tap(n, mid, x, 0) + tap(n, mid, x, -1) + tap(n, below, x, 0);
+        store(n, out, x, 0, sum);
+    }
+
+    /// The distance rows of the twelve taps of output row `y`, at column 0:
+    /// a tap along a direction reads the cross sums of the row, a tap
+    /// against it the sums of the row the direction leads to, shifted back.
+    fn distanceRows(self: *const Epf0Distances, y: isize) [epf_kernel_2.len][*]const f32 {
+        var result: [epf_kernel_2.len][*]const f32 = undefined;
+        inline for (epf_kernel_2, 0..) |t, i| {
+            const d = comptime direction(t);
+            const k = epf0_directions[d.index];
+            result[i] = if (d.positive) self.row(self.crosses, d.index, y) + pad else offsetPtr(self.row(self.crosses, d.index, y - k.y) + pad, -k.x);
+        }
+        return result;
+    }
+};
 
 /// Stage 0: twelve taps within a radius of two, each weighted by the
 /// distance of the 5-sample crosses around the tap and the centre.
-inline fn epf0Lanes(comptime n: usize, rows: *const [3][2 * epf_border + 1][*]const f32, mult: @Vector(n, f32), channel_scale: [3]f32, sums: *[3]@Vector(n, f32), sum_weights: *@Vector(n, f32)) void {
-    @setEvalBranchQuota(10_000);
-    const V = @Vector(n, f32);
-    const kernel = epf_kernel_2;
-    const cross = epf_dist_0;
-    inline for (kernel) |k| {
-        var dist: V = @splat(0.0);
-        inline for (0..3) |c| {
-            var acc: V = @splat(0.0);
-            inline for (cross) |d| {
-                acc += @abs(tap(n, rows[c][epf_border + k.y + d.y], k.x + d.x) - tap(n, rows[c][epf_border + d.y], d.x));
-            }
-            dist = @mulAdd(V, acc, @splat(channel_scale[c]), dist);
-        }
-        addTap(n, .{ rows[0][epf_border + k.y], rows[1][epf_border + k.y], rows[2][epf_border + k.y] }, k.x, dist, mult, sums, sum_weights);
+inline fn epf0Lanes(comptime n: usize, rows: *const EpfRows, dists: *const [epf_kernel_2.len][*]const f32, x: usize, mult: @Vector(n, f32), sums: *[3]@Vector(n, f32), sum_weights: *@Vector(n, f32)) void {
+    inline for (epf_kernel_2, 0..) |k, i| {
+        addTap(n, rows, k.y, k.x, x, tap(n, dists[i], x, 0), mult, sums, sum_weights);
     }
 }
 
 /// Stage 1: the four direct neighbours, each weighted by the distance of the
 /// crosses around it and the centre; the absolute differences shared between
 /// crosses are computed once (libjxl's formulation).
-inline fn epf1Lanes(comptime n: usize, rows: *const [3][2 * epf_border + 1][*]const f32, mult: @Vector(n, f32), channel_scale: [3]f32, sums: *[3]@Vector(n, f32), sum_weights: *@Vector(n, f32)) void {
+inline fn epf1Lanes(comptime n: usize, rows: *const EpfRows, x: usize, mult: @Vector(n, f32), channel_scale: [3]f32, sums: *[3]@Vector(n, f32), sum_weights: *@Vector(n, f32)) void {
     const V = @Vector(n, f32);
     var sad0: V = @splat(0.0);
     var sad1: V = @splat(0.0);
@@ -190,42 +367,42 @@ inline fn epf1Lanes(comptime n: usize, rows: *const [3][2 * epf_border + 1][*]co
     var sad3: V = @splat(0.0);
     inline for (0..3) |c| {
         const r = rows[c];
-        const p20 = tap(n, r[epf_border - 2], 0);
-        const p21 = tap(n, r[epf_border - 1], 0);
+        const p20 = tap(n, r[epf_border - 2], x, 0);
+        const p21 = tap(n, r[epf_border - 1], x, 0);
         var sad0c = @abs(p20 - p21);
-        const p11 = tap(n, r[epf_border - 1], -1);
+        const p11 = tap(n, r[epf_border - 1], x, -1);
         var sad1c = @abs(p11 - p21);
-        const p31 = tap(n, r[epf_border - 1], 1);
+        const p31 = tap(n, r[epf_border - 1], x, 1);
         var sad2c = @abs(p31 - p21);
-        const p02 = tap(n, r[epf_border], -2);
-        const p12 = tap(n, r[epf_border], -1);
+        const p02 = tap(n, r[epf_border], x, -2);
+        const p12 = tap(n, r[epf_border], x, -1);
         sad1c += @abs(p02 - p12);
         sad0c += @abs(p11 - p12);
-        const p22 = tap(n, r[epf_border], 0);
+        const p22 = tap(n, r[epf_border], x, 0);
         var t = @abs(p12 - p22);
         sad1c += t;
         sad2c += t;
         t = @abs(p22 - p21);
         var sad3c = t;
         sad0c += t;
-        const p32 = tap(n, r[epf_border], 1);
+        const p32 = tap(n, r[epf_border], x, 1);
         sad0c += @abs(p31 - p32);
         t = @abs(p22 - p32);
         sad1c += t;
         sad2c += t;
-        const p42 = tap(n, r[epf_border], 2);
+        const p42 = tap(n, r[epf_border], x, 2);
         sad2c += @abs(p42 - p32);
-        const p13 = tap(n, r[epf_border + 1], -1);
+        const p13 = tap(n, r[epf_border + 1], x, -1);
         sad3c += @abs(p13 - p12);
-        const p23 = tap(n, r[epf_border + 1], 0);
+        const p23 = tap(n, r[epf_border + 1], x, 0);
         t = @abs(p22 - p23);
         sad0c += t;
         sad3c += t;
         sad1c += @abs(p13 - p23);
-        const p33 = tap(n, r[epf_border + 1], 1);
+        const p33 = tap(n, r[epf_border + 1], x, 1);
         sad2c += @abs(p33 - p23);
         sad3c += @abs(p33 - p32);
-        const p24 = tap(n, r[epf_border + 2], 0);
+        const p24 = tap(n, r[epf_border + 2], x, 0);
         sad3c += @abs(p24 - p23);
         const scale: V = @splat(channel_scale[c]);
         sad0 = @mulAdd(V, sad0c, scale, sad0);
@@ -233,79 +410,55 @@ inline fn epf1Lanes(comptime n: usize, rows: *const [3][2 * epf_border + 1][*]co
         sad2 = @mulAdd(V, sad2c, scale, sad2);
         sad3 = @mulAdd(V, sad3c, scale, sad3);
     }
-    addTap(n, .{ rows[0][epf_border - 1], rows[1][epf_border - 1], rows[2][epf_border - 1] }, 0, sad0, mult, sums, sum_weights);
-    addTap(n, .{ rows[0][epf_border], rows[1][epf_border], rows[2][epf_border] }, -1, sad1, mult, sums, sum_weights);
-    addTap(n, .{ rows[0][epf_border], rows[1][epf_border], rows[2][epf_border] }, 1, sad2, mult, sums, sum_weights);
-    addTap(n, .{ rows[0][epf_border + 1], rows[1][epf_border + 1], rows[2][epf_border + 1] }, 0, sad3, mult, sums, sum_weights);
+    addTap(n, rows, -1, 0, x, sad0, mult, sums, sum_weights);
+    addTap(n, rows, 0, -1, x, sad1, mult, sums, sum_weights);
+    addTap(n, rows, 0, 1, x, sad2, mult, sums, sum_weights);
+    addTap(n, rows, 1, 0, x, sad3, mult, sums, sum_weights);
 }
 
 /// Stage 2: the four direct neighbours weighted by their own distance to the centre.
-inline fn epf2Lanes(comptime n: usize, rows: *const [3][2 * epf_border + 1][*]const f32, mult: @Vector(n, f32), channel_scale: [3]f32, centers: [3]@Vector(n, f32), sums: *[3]@Vector(n, f32), sum_weights: *@Vector(n, f32)) void {
+inline fn epf2Lanes(comptime n: usize, rows: *const EpfRows, x: usize, mult: @Vector(n, f32), channel_scale: [3]f32, centers: [3]@Vector(n, f32), sums: *[3]@Vector(n, f32), sum_weights: *@Vector(n, f32)) void {
     const V = @Vector(n, f32);
     inline for (epf_kernel_1) |k| {
-        const tap_rows = [3][*]const f32{ rows[0][epf_border + k.y], rows[1][epf_border + k.y], rows[2][epf_border + k.y] };
         var dist: V = @splat(0.0);
-        inline for (0..3) |c| dist = @mulAdd(V, @abs(tap(n, tap_rows[c], k.x) - centers[c]), @splat(channel_scale[c]), dist);
-        addTap(n, tap_rows, k.x, dist, mult, sums, sum_weights);
+        inline for (0..3) |c| dist = @mulAdd(V, @abs(tap(n, rows[c][epf_border + k.y], x, k.x) - centers[c]), @splat(channel_scale[c]), dist);
+        addTap(n, rows, k.y, k.x, x, dist, mult, sums, sum_weights);
     }
+}
+
+/// The distance rows a stage reads: only stage 0 precomputes them.
+fn DistanceRows(comptime step: usize) type {
+    return if (step == 0) *const [epf_kernel_2.len][*]const f32 else void;
 }
 
 /// Filters `n` samples at `x` of every channel from the seven padded rows
 /// around the current one.
-inline fn epfLanes(comptime n: usize, comptime step: usize, rows: *const [3][2 * epf_border + 1][*]const f32, x: usize, out: [3][*]f32, sigma_row: []const f32, mult_row: []const f32, channel_scale: [3]f32) void {
+inline fn epfLanes(comptime n: usize, comptime step: usize, rows: *const EpfRows, dists: DistanceRows(step), x: usize, out: [3][*]f32, sigma_row: []const f32, mult_row: []const f32, channel_scale: [3]f32) void {
     const V = @Vector(n, f32);
-    var taps: [3][2 * epf_border + 1][*]const f32 = undefined;
-    inline for (0..3) |c| {
-        inline for (0..2 * epf_border + 1) |r| taps[c][r] = rows[c][r] + x;
-    }
     const sigma: V = sigma_row[x..][0..n].*;
     const mult: V = mult_row[x..][0..n].*;
     const skip = sigma < @as(V, @splat(0.3));
 
     var centers: [3]V = undefined;
-    inline for (0..3) |c| centers[c] = tap(n, taps[c][epf_border], 0);
+    inline for (0..3) |c| centers[c] = tap(n, rows[c][epf_border], x, 0);
     var sums = centers;
     var sum_weights: V = @splat(1.0);
     switch (step) {
-        0 => epf0Lanes(n, &taps, mult, channel_scale, &sums, &sum_weights),
-        1 => epf1Lanes(n, &taps, mult, channel_scale, &sums, &sum_weights),
-        else => epf2Lanes(n, &taps, mult, channel_scale, centers, &sums, &sum_weights),
+        0 => epf0Lanes(n, rows, dists, x, mult, &sums, &sum_weights),
+        1 => epf1Lanes(n, rows, x, mult, channel_scale, &sums, &sum_weights),
+        else => epf2Lanes(n, rows, x, mult, channel_scale, centers, &sums, &sum_weights),
     }
     const inv_weights = @as(V, @splat(1.0)) / sum_weights;
-    inline for (0..3) |c| {
-        (out[c] + x)[0..n].* = @select(f32, skip, centers[c], sums[c] * inv_weights);
-    }
+    inline for (0..3) |c| store(n, out[c], x, 0, @select(f32, skip, centers[c], sums[c] * inv_weights));
 }
 
 /// One output row `y` of an EPF stage from the padded rows around it.
-fn epfRow(comptime step: usize, rows: *const [3][2 * epf_border + 1][*]const f32, out: [3][*]f32, y: usize, width: usize, sigmas: SigmaSource, params: *const frame.Epf, sigma_row: []f32, mult_row: []f32) void {
+fn epfRow(comptime step: usize, rows: *const EpfRows, dists: DistanceRows(step), out: [3][*]f32, y: usize, width: usize, sigmas: SigmaSource, params: *const frame.Epf, sigma_rows: *SigmaRows) void {
     const step_multiplier: f32 = if (step == 0) params.sigma.pass0_sigma_scale else if (step == 2) params.sigma.pass2_sigma_scale else 1.0;
-    const border_sad_mul = params.sigma.border_sad_mul;
-    const neg_inv_sigma_base: f32 = 6.6 * (std.math.sqrt1_2 - 1.0);
-    // Sigma of the blocks on this row, with the larger multiplier on the
-    // border samples of every block.
-    const is_y_border = (y + 1) & 0b110 == 0;
-    const inner = step_multiplier;
-    const border = step_multiplier * border_sad_mul;
-    var bx: usize = 0;
-    while (bx * 8 < width) : (bx += 1) {
-        const sigma = sigmas.sigma(bx, y / 8);
-        const inv = neg_inv_sigma_base / sigma;
-        const x0 = bx * 8;
-        const len = @min(8, width - x0);
-        @memset(sigma_row[x0 .. x0 + len], sigma);
-        const m = mult_row[x0 .. x0 + len];
-        if (is_y_border) {
-            @memset(m, inv * border);
-        } else {
-            @memset(m, inv * inner);
-            m[0] = inv * border;
-            if (len == 8) m[7] = inv * border;
-        }
-    }
+    const mult_row = sigma_rows.update(y, sigmas, params, step_multiplier);
     var x: usize = 0;
-    while (x + vec_len <= width) : (x += vec_len) epfLanes(vec_len, step, rows, x, out, sigma_row, mult_row, params.channel_scale);
-    while (x < width) : (x += 1) epfLanes(1, step, rows, x, out, sigma_row, mult_row, params.channel_scale);
+    while (x + vec_len <= width) : (x += vec_len) epfLanes(vec_len, step, rows, dists, x, out, sigma_rows.sigma, mult_row, params.channel_scale);
+    while (x < width) : (x += 1) epfLanes(1, step, rows, dists, x, out, sigma_rows.sigma, mult_row, params.channel_scale);
 }
 
 const Stage = enum { gabor, epf0, epf1, epf2 };
@@ -327,18 +480,54 @@ const max_stages = 4;
 /// the intermediate rows never leave the cache. A stage lags the previous
 /// one by its border, and the strip starts early enough to feed the rows
 /// above its first output row.
+///
+/// The planes are filtered in place: a strip copies each input row into
+/// the first ring before it overwrites the row, and holds back the output
+/// of its first and last `edge` rows, which the neighbouring strips read
+/// as input, until every strip is done.
 const FilterTask = struct {
-    input: [3]FloatGrid,
-    output: [3]FloatGrid,
+    planes: [3]FloatGrid,
     stages: []const Stage,
     gab: [3][2]f32,
     epf: ?*const frame.Epf,
     sigmas: SigmaSource,
     allocator: std.mem.Allocator,
+    /// Rows per strip, and the rows at either end of a strip held back.
+    strip: usize,
+    edge: usize,
+    /// Per strip, its held-back rows: `2 * edge` rows of three channels.
+    held: []f32,
+
+    /// The index among the held rows of output row `y` of the strip
+    /// `start..end`, or null when the row goes straight into the plane.
+    fn heldIndex(t: FilterTask, start: usize, end: usize, y: usize) ?usize {
+        if (y < start + t.edge) return y - start;
+        if (y + t.edge >= end) return t.edge + (y + t.edge - end);
+        return null;
+    }
+
+    fn heldRow(t: FilterTask, start: usize, index: usize, c: usize) [*]f32 {
+        const width = t.planes[0].width;
+        return t.held.ptr + (((start / t.strip) * 2 * t.edge + index) * 3 + c) * width;
+    }
+
+    fn outputRow(t: FilterTask, start: usize, end: usize, y: usize, c: usize) [*]f32 {
+        if (t.heldIndex(start, end, y)) |index| return t.heldRow(start, index, c);
+        return t.planes[c].row(y).ptr;
+    }
+
+    /// Copies the held-back rows of the strip `start..end` into the planes.
+    fn flush(t: FilterTask, start: usize, end: usize) Error!void {
+        const width = t.planes[0].width;
+        for (start..end) |y| {
+            const index = t.heldIndex(start, end, y) orelse continue;
+            for (0..3) |c| @memcpy(t.planes[c].row(y), t.heldRow(start, index, c)[0..width]);
+        }
+    }
 
     fn run(t: FilterTask, start: usize, end: usize) Error!void {
-        const width = t.input[0].width;
-        const height = t.input[0].height;
+        const width = t.planes[0].width;
+        const height = t.planes[0].height;
         const num_stages = t.stages.len;
 
         // Stage k lags by lag[k] rows and must run ahead of the strip by lead[k].
@@ -363,14 +552,25 @@ const FilterTask = struct {
         for (0..num_stages) |k| {
             const capacity = 2 * stageBorder(t.stages[k]) + 1;
             for (&rings[k]) |*ring| {
-                ring.* = try RowRing.init(t.allocator, width, height, epf_border, capacity);
+                ring.* = try RowRing.init(t.allocator, width, height, ring_border, capacity);
                 built += 1;
             }
         }
-        const sigma_row = try t.allocator.alloc(f32, width);
-        defer t.allocator.free(sigma_row);
-        const mult_row = try t.allocator.alloc(f32, width);
-        defer t.allocator.free(mult_row);
+        var sigma_rows: [max_stages]SigmaRows = undefined;
+        var sigma_built: usize = 0;
+        defer for (sigma_rows[0..sigma_built]) |*rows| rows.deinit(t.allocator);
+        for (0..num_stages) |k| {
+            sigma_rows[k] = try SigmaRows.init(t.allocator, width);
+            sigma_built += 1;
+        }
+        var distances: ?Epf0Distances = null;
+        defer if (distances) |*d| d.deinit(t.allocator);
+        for (t.stages, 0..) |stage, k| {
+            if (stage == .epf0) {
+                const first_row = @max(@as(isize, @intCast(start)) - @as(isize, @intCast(lead[k])), 0);
+                distances = try Epf0Distances.init(t.allocator, width, first_row);
+            }
+        }
 
         const first_tick: isize = @as(isize, @intCast(start)) - @as(isize, @intCast(total));
         const last_tick: isize = @as(isize, @intCast(end)) - 1 + @as(isize, @intCast(total));
@@ -382,7 +582,7 @@ const FilterTask = struct {
             const needed = @min(tick + @as(isize, @intCast(input_border)), @as(isize, @intCast(height)) - 1);
             while (loaded < needed) {
                 loaded += 1;
-                for (&rings[0], t.input) |*ring, input| ring.load(input, @intCast(loaded));
+                for (&rings[0], t.planes) |*ring, plane| ring.load(plane, @intCast(loaded));
             }
             for (t.stages, 0..) |stage, k| {
                 const y = tick - @as(isize, @intCast(lag[k]));
@@ -390,19 +590,24 @@ const FilterTask = struct {
                 if (y < @as(isize, @intCast(start)) - @as(isize, @intCast(lead[k])) or y >= @as(isize, @intCast(end + lead[k]))) continue;
                 const last = k + 1 == num_stages;
                 var out: [3][*]f32 = undefined;
-                for (0..3) |c| out[c] = if (last) t.output[c].row(@intCast(y)).ptr else rings[k + 1][c].rowPtr(y);
+                for (0..3) |c| out[c] = if (last) t.outputRow(start, end, @intCast(y), c) else rings[k + 1][c].rowPtr(y);
                 const source = &rings[k];
                 switch (stage) {
                     .gabor => for (0..3) |c| gaborRow(source[c].mirroredRow(y - 1), source[c].mirroredRow(y), source[c].mirroredRow(y + 1), out[c], width, t.gab[c]),
                     .epf0, .epf1, .epf2 => {
-                        var rows: [3][2 * epf_border + 1][*]const f32 = undefined;
+                        var rows: EpfRows = undefined;
                         for (0..3) |c| {
                             for (0..2 * epf_border + 1) |r| rows[c][r] = source[c].mirroredRow(y + @as(isize, @intCast(r)) - epf_border);
                         }
                         switch (stage) {
-                            .epf0 => epfRow(0, &rows, out, @intCast(y), width, t.sigmas, t.epf.?, sigma_row, mult_row),
-                            .epf1 => epfRow(1, &rows, out, @intCast(y), width, t.sigmas, t.epf.?, sigma_row, mult_row),
-                            else => epfRow(2, &rows, out, @intCast(y), width, t.sigmas, t.epf.?, sigma_row, mult_row),
+                            .epf0 => {
+                                const d = &distances.?;
+                                d.advance(&rows, y, t.epf.?.channel_scale);
+                                const dists = d.distanceRows(y);
+                                epfRow(0, &rows, &dists, out, @intCast(y), width, t.sigmas, t.epf.?, &sigma_rows[k]);
+                            },
+                            .epf1 => epfRow(1, &rows, {}, out, @intCast(y), width, t.sigmas, t.epf.?, &sigma_rows[k]),
+                            else => epfRow(2, &rows, {}, out, @intCast(y), width, t.sigmas, t.epf.?, &sigma_rows[k]),
                         }
                     },
                 }
@@ -414,10 +619,12 @@ const FilterTask = struct {
     }
 };
 
-/// Rows of filter work handed to one task: tall enough that recomputing
-/// the border rows of the intermediate stages stays cheap, but with a few
-/// strips per task so that the tasks finish together.
-fn rowsPerTask(height: usize, par: parallel.Parallel) usize {
+/// Rows of filter work handed to one task. A serial decode filters the
+/// plane as one strip; concurrent ones use strips tall enough that
+/// recomputing the border rows of the intermediate stages stays cheap, but
+/// with a few strips per task so that the tasks finish together.
+fn rowsPerStrip(height: usize, par: parallel.Parallel) usize {
+    if (!par.enabled()) return height;
     return std.math.clamp(height / (4 * par.max_tasks), 16, 64);
 }
 
@@ -446,23 +653,28 @@ pub fn restore(allocator: std.mem.Allocator, par: parallel.Parallel, planes: [3]
 
     const width = planes[0].width;
     const height = planes[0].height;
-    var scratch: [3]FloatPlane = @splat(FloatPlane.empty);
-    defer for (&scratch) |*p| p.deinit(allocator);
-    for (&scratch) |*p| p.* = try FloatPlane.initUndefined(allocator, width, height);
-    try parallel.prefault(par, &.{ std.mem.sliceAsBytes(scratch[0].data), std.mem.sliceAsBytes(scratch[1].data), std.mem.sliceAsBytes(scratch[2].data) });
+    // A strip reads this many input rows beyond its own on either side.
+    var edge: usize = 0;
+    for (stages[0..num_stages]) |stage| edge += stageBorder(stage);
+    const strip = rowsPerStrip(height, par);
+    const num_strips = (height + strip - 1) / strip;
+    const held = try allocator.alloc(f32, num_strips * 2 * edge * 3 * width);
+    defer allocator.free(held);
+    try parallel.prefault(par, &.{std.mem.sliceAsBytes(held)});
 
     const task = FilterTask{
-        .input = .{ planes[0].view(), planes[1].view(), planes[2].view() },
-        .output = .{ scratch[0].view(), scratch[1].view(), scratch[2].view() },
+        .planes = .{ planes[0].view(), planes[1].view(), planes[2].view() },
         .stages = stages[0..num_stages],
         .gab = gab orelse @splat(.{ 0, 0 }),
         .epf = epf,
         .sigmas = sigmas,
         .allocator = allocator,
+        .strip = strip,
+        .edge = edge,
+        .held = held,
     };
-    try par.forStrips(height, rowsPerTask(height, par), task, FilterTask.run);
-    // Leave the result in `planes` by swapping buffers rather than copying.
-    for (planes, &scratch) |plane, *s| std.mem.swap(FloatPlane, plane, s);
+    try par.forStrips(height, strip, task, FilterTask.run);
+    try par.forStrips(height, strip, task, FilterTask.flush);
 }
 
 test "mirror" {
