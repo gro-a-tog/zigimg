@@ -359,7 +359,22 @@ pub const ModularImage = struct {
     meta_channels: std.ArrayList(Plane),
     image_channels: []Plane,
 
+    /// An image without channels; nothing is coded for it.
+    pub fn initEmpty(allocator: std.mem.Allocator, group_dim: u32, bit_depth: u32) Error!ModularImage {
+        return .{
+            .header = .{ .use_global_tree = false, .wp_params = .{}, .transforms = try allocator.alloc(transform.TransformInfo, 0) },
+            .local_tree = null,
+            .tree = undefined,
+            .group_dim = group_dim,
+            .bit_depth = bit_depth,
+            .channels = .{},
+            .meta_channels = .empty,
+            .image_channels = try allocator.alloc(Plane, 0),
+        };
+    }
+
     pub fn read(allocator: std.mem.Allocator, br: *BitReader, params: Params) Error!ModularImage {
+        if (params.channels.len == 0) return initEmpty(allocator, params.group_dim, params.bit_depth);
         var channels = Channels{};
         errdefer channels.deinit(allocator);
         for (params.channels) |ch| try channels.info.append(allocator, ch.info());
@@ -403,7 +418,11 @@ pub const ModularImage = struct {
     /// Resolves the tree pointer; must be called once the image has its final
     /// address (the global tree pointer outlives the image).
     pub fn bindTree(self: *ModularImage, global_tree: ?*const MaTree) void {
-        self.tree = if (self.local_tree) |*t| t else global_tree.?;
+        if (self.local_tree) |*t| {
+            self.tree = t;
+        } else if (global_tree) |t| {
+            self.tree = t;
+        }
     }
 
     pub fn deinit(self: *ModularImage, allocator: std.mem.Allocator) void {

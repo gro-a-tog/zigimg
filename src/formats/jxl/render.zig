@@ -160,7 +160,7 @@ test "integer sample scaling" {
 //------------------------------------------------------------------------------
 // Float frames
 
-const FloatPlane = grid.Plane(f32);
+pub const FloatPlane = grid.Plane(f32);
 
 /// A decoded frame as float channels: the colour channels first, then every
 /// extra channel, all at the frame's full resolution. Integer samples are
@@ -281,4 +281,171 @@ pub fn frameToImage(
     }
 
     return Image{ .width = out_width, .height = out_height, .pixels = pixels };
+}
+
+//------------------------------------------------------------------------------
+// Colour conversion of decoded frames
+
+const colour = @import("colour.zig");
+const vardct = @import("vardct.zig");
+
+/// Upsamples a chroma-subsampled channel to the full colour sample size
+/// with libjxl's 1:3 / 3:1 interpolation.
+fn upsampleJpegChannel(allocator: std.mem.Allocator, plane: *const FloatPlane, shift: vardct.ChannelShift, width: usize, height: usize) Error!FloatPlane {
+    var out = try FloatPlane.init(allocator, width, height);
+    errdefer out.deinit(allocator);
+    const h_up = shift.hshift == 0;
+    const v_up = shift.vshift == 0;
+    const src_height = @min(plane.height, if (v_up) height else (height + 1) / 2);
+
+    for (0..src_height) |y| {
+        const row = plane.row(y);
+        const out_row = out.row(y);
+        if (h_up) {
+            @memcpy(out_row, row[0..width]);
+            continue;
+        }
+        var prev = row[0];
+        for (0..row.len) |x| {
+            const curr = row[x];
+            const next = if (x + 1 < row.len) row[x + 1] else curr;
+            const left = 0.25 * prev + 0.75 * curr;
+            const right = 0.75 * curr + 0.25 * next;
+            if (2 * x < width) out_row[2 * x] = left;
+            if (2 * x + 1 < width) out_row[2 * x + 1] = right;
+            prev = curr;
+        }
+    }
+    if (!v_up) {
+        const prev_row = try allocator.alloc(f32, width);
+        defer allocator.free(prev_row);
+        @memcpy(prev_row, out.row(src_height - 1));
+        var y = src_height;
+        while (y > 0) {
+            y -= 1;
+            const curr = out.row(y);
+            const top_row = out.row(if (y == 0) 0 else y - 1);
+            for (0..width) |x| {
+                const c = curr[x];
+                const bottom = 0.25 * prev_row[x] + 0.75 * c;
+                const top = 0.75 * c + 0.25 * top_row[x];
+                prev_row[x] = c;
+                out.row(2 * y)[x] = top;
+                if (2 * y + 1 < height) out.row(2 * y + 1)[x] = bottom;
+            }
+        }
+    }
+    return out;
+}
+
+/// Assembles a frame from decoded colour planes and the integer extra
+/// channels, converting XYB or YCbCr colour to the image's colour encoding.
+/// Takes ownership of `colour_planes`.
+pub fn buildFrameImage(
+    allocator: std.mem.Allocator,
+    image_header: *const headers.ImageHeader,
+    frame_header: *const frame.FrameHeader,
+    colour_planes: []FloatPlane,
+    extra_channels: []const Plane,
+    xyb: bool,
+) Error!FrameImage {
+    const metadata = &image_header.metadata;
+    const width: usize = frame_header.colorSampleWidth();
+    const height: usize = frame_header.colorSampleHeight();
+    var planes: std.ArrayList(FloatPlane) = .empty;
+    errdefer {
+        for (planes.items) |*p| p.deinit(allocator);
+        planes.deinit(allocator);
+    }
+    planes.appendSlice(allocator, colour_planes) catch |err| {
+        for (colour_planes) |*p| p.deinit(allocator);
+        allocator.free(colour_planes);
+        return err;
+    };
+    allocator.free(colour_planes);
+
+    // Bring every colour plane to the frame's colour sample size.
+    for (planes.items, 0..) |*p, c| {
+        const shift = vardct.ChannelShift.fromJpegUpsampling(frame_header.jpeg_upsampling, c);
+        if (frame_header.do_ycbcr and (shift.hshift != 0 or shift.vshift != 0)) {
+            var up = try upsampleJpegChannel(allocator, p, shift, width, height);
+            p.deinit(allocator);
+            p.* = up;
+            _ = &up;
+        } else if (p.width != width or p.height != height) {
+            var cropped = try FloatPlane.init(allocator, width, height);
+            for (0..height) |y| @memcpy(cropped.row(y), p.row(y)[0..width]);
+            p.deinit(allocator);
+            p.* = cropped;
+        }
+    }
+
+    var num_color: usize = planes.items.len;
+    if (frame_header.do_ycbcr) {
+        colour.ycbcrToRgb(planes.items[0].data, planes.items[1].data, planes.items[2].data);
+        if (metadata.isGrayscale()) num_color = 1;
+    } else if (xyb) {
+        colour.xybToLinearSrgb(planes.items[0].data, planes.items[1].data, planes.items[2].data, &metadata.opsin_inverse_matrix, metadata.tone_mapping.intensity_target);
+        num_color = try colour.linearSrgbToEncoding(planes.items[0].data, planes.items[1].data, planes.items[2].data, metadata.color_encoding, metadata.tone_mapping);
+    }
+    while (planes.items.len > num_color) {
+        var p = planes.pop().?;
+        p.deinit(allocator);
+    }
+
+    for (extra_channels, metadata.extra_channels) |*src, info| {
+        var dst = try FloatPlane.init(allocator, src.width, src.height);
+        errdefer dst.deinit(allocator);
+        const depth = info.bit_depth;
+        if (depth.isFloat()) {
+            for (dst.data, src.data) |*d, s| d.* = floatSample(depth, s);
+        } else {
+            const max_value: f32 = @floatFromInt((@as(u64, 1) << @intCast(@min(depth.bitsPerSample(), 31))) - 1);
+            const scale = 1.0 / max_value;
+            for (dst.data, src.data) |*d, s| d.* = @as(f32, @floatFromInt(s)) * scale;
+        }
+        try planes.append(allocator, dst);
+    }
+
+    return .{ .width = width, .height = height, .num_color = num_color, .channels = try planes.toOwnedSlice(allocator) };
+}
+
+/// Converts the integer colour channels of a Modular frame to float planes:
+/// plain bit depth scaling, or the XYB dequantisation when `xyb`.
+pub fn modularColourToFloat(allocator: std.mem.Allocator, image_header: *const headers.ImageHeader, num_color: usize, channels: []const Plane, xyb: bool, lf_dequant: frame.LfChannelDequant) Error![]FloatPlane {
+    const metadata = &image_header.metadata;
+    const out = try allocator.alloc(FloatPlane, num_color);
+    var built: usize = 0;
+    errdefer {
+        for (out[0..built]) |*p| p.deinit(allocator);
+        allocator.free(out);
+    }
+    for (out, channels[0..num_color]) |*dst, *src| {
+        dst.* = try FloatPlane.init(allocator, src.width, src.height);
+        built += 1;
+    }
+    if (xyb) {
+        if (num_color != 3) return Error.InvalidData;
+        const m_x = lf_dequant.m_x_lf / 128.0;
+        const m_y = lf_dequant.m_y_lf / 128.0;
+        const m_b = lf_dequant.m_b_lf / 128.0;
+        // Channels are stored as Y, X, B; B is coded relative to Y.
+        for (out[0].data, out[1].data, out[2].data, channels[0].data, channels[1].data, channels[2].data) |*x, *y, *b, cy, cx, cb| {
+            x.* = @as(f32, @floatFromInt(cx)) * m_x;
+            y.* = @as(f32, @floatFromInt(cy)) * m_y;
+            b.* = @as(f32, @floatFromInt(cb +| cy)) * m_b;
+        }
+    } else {
+        const depth = metadata.bit_depth;
+        for (out, channels[0..num_color]) |*dst, *src| {
+            if (depth.isFloat()) {
+                for (dst.data, src.data) |*d, s| d.* = floatSample(depth, s);
+            } else {
+                const max_value: f32 = @floatFromInt((@as(u64, 1) << @intCast(@min(depth.bitsPerSample(), 31))) - 1);
+                const scale = 1.0 / max_value;
+                for (dst.data, src.data) |*d, s| d.* = @as(f32, @floatFromInt(s)) * scale;
+            }
+        }
+    }
+    return out;
 }

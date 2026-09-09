@@ -171,3 +171,38 @@ test "JPEG XL: lossless float" {
         try helpers.expectEq(pixel.a, 1.0);
     }
 }
+
+//------------------------------------------------------------------------------
+// Lossy (VarDCT and lossy Modular) decoding against the libjxl dumps
+
+/// Compares 8-bit samples with a tolerance in levels and reports the worst
+/// difference on failure.
+fn expectLossy(comptime name: []const u8, width: usize, height: usize, format: zigimg.PixelFormat, comptime reference: []const u8, max_levels: u8) !void {
+    var image = try decode(@embedFile("../fixtures/jxl/" ++ name ++ ".jxl"));
+    defer image.deinit(helpers.zigimg_test_allocator);
+    try helpers.expectEq(image.width, width);
+    try helpers.expectEq(image.height, height);
+    try helpers.expectEq(std.meta.activeTag(image.pixels), format);
+    const expected = @embedFile("../fixtures/jxl/" ++ name ++ "." ++ reference);
+    const actual = image.pixels.asConstBytes();
+    try helpers.expectEq(actual.len, expected.len);
+    var worst: u8 = 0;
+    for (actual, expected) |a, e| worst = @max(worst, @max(a, e) - @min(a, e));
+    if (worst > max_levels) {
+        std.debug.print("{s}: worst difference {d} levels, allowed {d}\n", .{ name, worst, max_levels });
+        return error.TestExpectedApproxEq;
+    }
+}
+
+test "JPEG XL: VarDCT without restoration filters" {
+    try expectLossy("lossy_nofilters_64x48", 64, 48, .rgb24, "rgb", 1);
+}
+
+test "JPEG XL: VarDCT from recompressed JPEG" {
+    try expectLossy("jpeg_16x8", 16, 8, .rgb24, "rgb", 0);
+    try expectLossy("jpeg_420", 32, 32, .rgb24, "rgb", 1);
+}
+
+test "JPEG XL: lossy Modular (squeeze) in XYB" {
+    try expectLossy("lossy_modular_64x48", 64, 48, .rgb24, "rgb", 1);
+}

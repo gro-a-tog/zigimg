@@ -15,13 +15,17 @@ const FormatInterface = @import("../FormatInterface.zig");
 const Image = @import("../Image.zig");
 const io = @import("../io.zig");
 pub const bit_reader = @import("jxl/bit_reader.zig");
+pub const colour = @import("jxl/colour.zig");
+pub const dct = @import("jxl/dct.zig");
 pub const entropy = @import("jxl/entropy.zig");
 pub const frame = @import("jxl/frame.zig");
 pub const grid = @import("jxl/grid.zig");
 pub const modular = @import("jxl/modular.zig");
 pub const predictor = @import("jxl/predictor.zig");
+pub const quant_tables = @import("jxl/quant_tables.zig");
 pub const render = @import("jxl/render.zig");
 pub const transform = @import("jxl/transform.zig");
+pub const vardct = @import("jxl/vardct.zig");
 pub const headers = @import("jxl/headers.zig");
 pub const icc = @import("jxl/icc.zig");
 pub const tables = @import("jxl/tables.zig");
@@ -307,18 +311,32 @@ pub const Decoder = struct {
         defer current.deinit(allocator);
         const header = &current.header;
 
-        // Only single, full-size Modular frames in the image's own colour space so far.
-        if (header.encoding != .modular or meta.xyb_encoded or header.do_ycbcr) return Image.Error.Unsupported;
+        // Only single, full-size frames so far.
         if (!header.is_last or header.frame_type != .regular or header.have_crop or header.upsampling != 1) return Image.Error.Unsupported;
         for (header.ec_upsampling) |u| if (u != 1) return Image.Error.Unsupported;
         for (meta.extra_channels) |info| if (info.dim_shift != 0) return Image.Error.Unsupported;
         if (header.width != self.header.size.width or header.height != self.header.size.height) return Image.Error.Unsupported;
 
-        var decoded = try frame.decodeModular(&current, allocator, &self.header);
-        defer decoded.deinit(allocator);
         const frames = try allocator.alloc(render.FrameImage, 1);
         errdefer allocator.free(frames);
-        frames[0] = try render.modularToFloat(allocator, &self.header, header, decoded.image.image_channels);
+        if (header.encoding == .modular) {
+            if (header.do_ycbcr) return Image.Error.Unsupported;
+            var decoded = try frame.decodeModular(&current, allocator, &self.header);
+            defer decoded.deinit(allocator);
+            const channels = decoded.image.image_channels;
+            const num_color = header.encoded_color_channels;
+            const colour_planes = try render.modularColourToFloat(allocator, &self.header, num_color, channels, meta.xyb_encoded, decoded.lf_dequant);
+            frames[0] = try render.buildFrameImage(allocator, &self.header, header, colour_planes, channels[num_color..], meta.xyb_encoded);
+        } else {
+            var decoded = try frame.decodeVarDct(&current, allocator, &self.header);
+            defer decoded.deinit(allocator);
+            const colour_planes = try allocator.alloc(render.FloatPlane, 3);
+            for (colour_planes, &decoded.planes) |*dst, *src| {
+                dst.* = src.*;
+                src.* = render.FloatPlane.empty;
+            }
+            frames[0] = try render.buildFrameImage(allocator, &self.header, header, colour_planes, decoded.extra.image.image_channels, meta.xyb_encoded);
+        }
         return frames;
     }
 
@@ -405,13 +423,17 @@ test "container rejects out-of-order partial codestreams" {
 test {
     std.testing.refAllDecls(@This());
     _ = bit_reader;
+    _ = colour;
+    _ = dct;
     _ = entropy;
     _ = frame;
     _ = grid;
     _ = modular;
     _ = predictor;
+    _ = quant_tables;
     _ = render;
     _ = transform;
+    _ = vardct;
     _ = headers;
     _ = icc;
     _ = tables;

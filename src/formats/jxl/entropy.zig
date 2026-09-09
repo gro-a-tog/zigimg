@@ -424,7 +424,7 @@ const AnsHistogram = struct {
                 const v0 = try readU8(br);
                 const v1 = try readU8(br);
                 if (v0 == v1) return Error.InvalidData;
-                alphabet_size = @max(v0, v1) + 1;
+                alphabet_size = @as(usize, @max(v0, v1)) + 1;
                 if (alphabet_size > table_size) return Error.InvalidData;
                 const prob: u16 = @intCast(try br.readBits(12));
                 dist[v0] = prob;
@@ -432,13 +432,13 @@ const AnsHistogram = struct {
             } else {
                 // One symbol.
                 const val = try readU8(br);
-                alphabet_size = val + 1;
+                alphabet_size = @as(usize, val) + 1;
                 if (alphabet_size > table_size) return Error.InvalidData;
                 dist[val] = ANS_TABLE_SIZE;
             }
         } else if (try br.readBool()) {
             // Evenly distributed.
-            alphabet_size = try readU8(br) + 1;
+            alphabet_size = @as(usize, try readU8(br)) + 1;
             if (alphabet_size > table_size) return Error.InvalidData;
             const base: u16 = @intCast(ANS_TABLE_SIZE / alphabet_size);
             const leftover = ANS_TABLE_SIZE % alphabet_size;
@@ -794,7 +794,7 @@ pub const Histograms = struct {
 };
 
 /// Reads the context clustering: the cluster index of every context.
-fn readClusters(allocator: std.mem.Allocator, br: *BitReader, num_dist: u32) Error![]u8 {
+pub fn readClusters(allocator: std.mem.Allocator, br: *BitReader, num_dist: u32) Error![]u8 {
     const clusters = try allocator.alloc(u8, num_dist);
     errdefer allocator.free(clusters);
     if (num_dist == 1) {
