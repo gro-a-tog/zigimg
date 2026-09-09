@@ -250,7 +250,7 @@ pub const FlatTree = struct {
         self.* = undefined;
     }
 
-    pub inline fn getLeaf(self: *const FlatTree, props: *const predictor.Properties) *const Leaf {
+    pub inline fn getLeaf(self: *const FlatTree, props: anytype) *const Leaf {
         var i: u32 = 0;
         while (true) {
             switch (self.nodes[i]) {
@@ -896,7 +896,7 @@ inline fn decodeOne(
     const leaf = tree.getLeaf(&props);
     const token = try reader.readClustered(allocator, br, leaf.cluster, dist_multiplier);
     const diff = bit_reader.unpackSigned(token) *% @as(i32, @bitCast(leaf.multiplier)) +% leaf.offset;
-    const value = diff +% props.predict(leaf.predictor, edge);
+    const value = diff +% props.predict(leaf.predictor);
     props.record(value);
     return value;
 }

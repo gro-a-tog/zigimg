@@ -359,6 +359,7 @@ pub fn restore(allocator: std.mem.Allocator, par: parallel.Parallel, planes: [3]
     var scratch: [3]FloatPlane = @splat(FloatPlane.empty);
     defer for (&scratch) |*p| p.deinit(allocator);
     for (&scratch) |*p| p.* = try FloatPlane.initUndefined(allocator, width, height);
+    try parallel.prefault(par, &.{ std.mem.sliceAsBytes(scratch[0].data), std.mem.sliceAsBytes(scratch[1].data), std.mem.sliceAsBytes(scratch[2].data) });
 
     var current = planes;
     var next = [3]*FloatPlane{ &scratch[0], &scratch[1], &scratch[2] };

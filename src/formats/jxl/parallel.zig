@@ -2,6 +2,7 @@
 //! frame, row strips of a filter, chunks of a colour conversion.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Image = @import("../../Image.zig");
 
 pub const Error = Image.ReadError;
@@ -81,6 +82,33 @@ pub const Parallel = struct {
         return self.forEach(count, Strips{ .context = context, .len = len, .strip = strip }, Strips.run);
     }
 };
+
+/// Fresh pages of large buffers are faulted in on first touch, and the
+/// kernel serializes much of that between threads. When decoding
+/// concurrently on Linux, the buffers are populated up front in parallel
+/// chunks instead; elsewhere this does nothing.
+pub fn prefault(par: Parallel, buffers: []const []u8) Error!void {
+    if (builtin.os.tag != .linux or !par.enabled()) return;
+    var chunks: std.ArrayList([]u8) = .empty;
+    defer chunks.deinit(std.heap.page_allocator);
+    const chunk_len: usize = 2 << 20;
+    for (buffers) |buffer| {
+        var start: usize = 0;
+        while (start < buffer.len) : (start += chunk_len) {
+            try chunks.append(std.heap.page_allocator, buffer[start..@min(start + chunk_len, buffer.len)]);
+        }
+    }
+    try par.forEach(chunks.items.len, @as([]const []u8, chunks.items), populate);
+}
+
+fn populate(chunks: []const []u8, i: usize) Error!void {
+    const chunk = chunks[i];
+    const page = std.heap.page_size_min;
+    const start = std.mem.alignBackward(usize, @intFromPtr(chunk.ptr), page);
+    const end = std.mem.alignForward(usize, @intFromPtr(chunk.ptr) + chunk.len, page);
+    // MADV_POPULATE_WRITE; unsupported kernels just leave the pages to fault.
+    _ = std.os.linux.madvise(@ptrFromInt(start), end - start, 23);
+}
 
 test "forEach runs every index and reports the first error" {
     const Counter = struct {

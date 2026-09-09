@@ -300,133 +300,134 @@ pub const PredictorState = struct {
         return self.curr_row[self.x - 2];
     }
 
-    /// Computes the properties of the current sample. `edge` must be true
-    /// when the sample may be within two samples of the channel border.
-    pub inline fn properties(self: *PredictorState, comptime edge: bool) Properties {
+    /// The properties of the current sample. `edge` must be true when the
+    /// sample may be within two samples of the channel border.
+    pub inline fn properties(self: *PredictorState, comptime edge: bool) Properties(edge) {
         var sc: ?PredictionResult = null;
         if (self.self_correcting) |*wp| {
             sc = wp.predict(self.n, self.nw, self.ne(edge), self.w, self.nn(edge));
         }
-        const w_nw = self.w -% self.nw;
-        return .{
-            .state = self,
-            .sc = sc,
-            .cache = .{
-                0,
-                0,
-                @intCast(self.y),
-                @intCast(self.x),
-                @intCast(@abs(self.n)),
-                @intCast(@abs(self.w)),
-                self.n,
-                self.w,
-                self.w -% self.prev_grad,
-                w_nw +% self.n,
-                w_nw,
-                self.nw -% self.n,
-                self.n -% self.ne(edge),
-                self.n -% self.nn(edge),
-                self.w -% self.ww(edge),
-                if (sc) |p| p.max_error else 0,
-            },
-        };
+        return .{ .state = self, .sc = sc };
     }
 };
 
-pub const Properties = struct {
-    state: *PredictorState,
-    sc: ?PredictionResult,
-    cache: [NUM_BASE_PROPERTIES]i32,
+/// The properties and predictions of the sample being decoded, computed
+/// from the predictor state on demand as the MA tree asks for them.
+pub fn Properties(comptime edge: bool) type {
+    return struct {
+        const Self = @This();
 
-    /// Value of property `property`; 16 and up address previous channels.
-    pub inline fn get(self: *const Properties, property: u32) i32 {
-        if (property < NUM_BASE_PROPERTIES) return self.cache[property];
-        return self.getExtra(property - NUM_BASE_PROPERTIES);
-    }
+        state: *PredictorState,
+        sc: ?PredictionResult,
 
-    fn getExtra(self: *const Properties, extra: u32) i32 {
-        const channel_idx = extra / 4;
-        const prop_idx = extra % 4;
-        if (channel_idx >= self.state.prev_channels.len) return 0;
-        const prev = self.state.prev_channels[channel_idx];
-        const x: usize = self.state.x;
-        const y: usize = self.state.y;
-
-        const c = prev.get(x, y);
-        if (prop_idx == 0) return @intCast(@abs(c));
-        if (prop_idx == 1) return c;
-
-        const g: i32 = if (x == 0 and y == 0)
-            0
-        else if (x == 0)
-            prev.get(0, y - 1)
-        else if (y == 0)
-            prev.get(x - 1, 0)
-        else
-            gradClamped(prev.get(x, y - 1), prev.get(x - 1, y), prev.get(x - 1, y - 1));
-        if (prop_idx == 2) return @intCast(@abs(@as(i64, c) - g));
-        return c -% g;
-    }
-
-    /// Prediction of the current sample.
-    pub inline fn predict(self: *const Properties, predictor: Predictor, comptime edge: bool) i32 {
-        const s = self.state;
-        return switch (predictor) {
-            .zero => 0,
-            .west => s.w,
-            .north => s.n,
-            .avg_west_north => @intCast(@divTrunc(@as(i64, s.w) + s.n, 2)),
-            .select => if (@abs(@as(i64, s.n) - s.nw) < @abs(@as(i64, s.w) - s.nw)) s.w else s.n,
-            .gradient => gradClamped(s.n, s.w, s.nw),
-            .self_correcting => @truncate((self.sc.?.prediction + 3) >> 3),
-            .north_east => s.ne(edge),
-            .north_west => s.nw,
-            .west_west => s.ww(edge),
-            .avg_west_north_west => @intCast(@divTrunc(@as(i64, s.w) + s.nw, 2)),
-            .avg_north_north_west => @intCast(@divTrunc(@as(i64, s.n) + s.nw, 2)),
-            .avg_north_north_east => @intCast(@divTrunc(@as(i64, s.n) + s.ne(edge), 2)),
-            .avg_all => blk: {
-                const n: i64 = s.n;
-                const w: i64 = s.w;
-                const nn: i64 = s.nn(edge);
-                const ww: i64 = s.ww(edge);
-                const nee: i64 = s.nee(edge);
-                const ne: i64 = s.ne(edge);
-                break :blk @intCast(@divTrunc(6 * n - 2 * nn + 7 * w + ww + nee + 3 * ne + 8, 16));
-            },
-        };
-    }
-
-    /// Records the decoded sample and advances to the next position.
-    pub inline fn record(self: Properties, sample: i32) void {
-        const s = self.state;
-        if (s.self_correcting) |*sc| {
-            sc.record(self.sc.?, sample);
+        /// Value of property `property`; 16 and up address previous channels.
+        pub inline fn get(self: *const Self, property: u32) i32 {
+            const s = self.state;
+            return switch (property) {
+                0, 1 => 0,
+                2 => @intCast(s.y),
+                3 => @intCast(s.x),
+                4 => @intCast(@abs(s.n)),
+                5 => @intCast(@abs(s.w)),
+                6 => s.n,
+                7 => s.w,
+                8 => s.w -% s.prev_grad,
+                9 => s.w -% s.nw +% s.n,
+                10 => s.w -% s.nw,
+                11 => s.nw -% s.n,
+                12 => s.n -% s.ne(edge),
+                13 => s.n -% s.nn(edge),
+                14 => s.w -% s.ww(edge),
+                15 => if (self.sc) |p| p.max_error else 0,
+                else => self.getExtra(property - NUM_BASE_PROPERTIES),
+            };
         }
-        s.curr_row[s.x] = sample;
-        s.x += 1;
-        if (s.x >= s.width) {
-            s.y += 1;
-            s.x = 0;
-            std.mem.swap([]i32, &s.prev_row, &s.curr_row);
-            s.prev_grad = 0;
-            const n = s.prev_row[0];
-            s.n = n;
-            s.w = n;
-            s.nw = n;
-        } else {
-            s.prev_grad = self.cache[9];
-            s.w = sample;
-            if (s.y == 0) {
-                s.nw = sample;
-                s.n = sample;
+
+        fn getExtra(self: *const Self, extra: u32) i32 {
+            const channel_idx = extra / 4;
+            const prop_idx = extra % 4;
+            if (channel_idx >= self.state.prev_channels.len) return 0;
+            const prev = self.state.prev_channels[channel_idx];
+            const x: usize = self.state.x;
+            const y: usize = self.state.y;
+
+            const c = prev.get(x, y);
+            if (prop_idx == 0) return @intCast(@abs(c));
+            if (prop_idx == 1) return c;
+
+            const g: i32 = if (x == 0 and y == 0)
+                0
+            else if (x == 0)
+                prev.get(0, y - 1)
+            else if (y == 0)
+                prev.get(x - 1, 0)
+            else
+                gradClamped(prev.get(x, y - 1), prev.get(x - 1, y), prev.get(x - 1, y - 1));
+            if (prop_idx == 2) return @intCast(@abs(@as(i64, c) - g));
+            return c -% g;
+        }
+
+        /// Prediction of the current sample.
+        pub inline fn predict(self: *const Self, predictor: Predictor) i32 {
+            const s = self.state;
+            return switch (predictor) {
+                .zero => 0,
+                .west => s.w,
+                .north => s.n,
+                .avg_west_north => @intCast(@divTrunc(@as(i64, s.w) + s.n, 2)),
+                .select => if (@abs(@as(i64, s.n) - s.nw) < @abs(@as(i64, s.w) - s.nw)) s.w else s.n,
+                .gradient => gradClamped(s.n, s.w, s.nw),
+                .self_correcting => @truncate((self.sc.?.prediction + 3) >> 3),
+                .north_east => s.ne(edge),
+                .north_west => s.nw,
+                .west_west => s.ww(edge),
+                .avg_west_north_west => @intCast(@divTrunc(@as(i64, s.w) + s.nw, 2)),
+                .avg_north_north_west => @intCast(@divTrunc(@as(i64, s.n) + s.nw, 2)),
+                .avg_north_north_east => @intCast(@divTrunc(@as(i64, s.n) + s.ne(edge), 2)),
+                .avg_all => blk: {
+                    const n: i64 = s.n;
+                    const w: i64 = s.w;
+                    const nn: i64 = s.nn(edge);
+                    const ww: i64 = s.ww(edge);
+                    const nee: i64 = s.nee(edge);
+                    const ne: i64 = s.ne(edge);
+                    break :blk @intCast(@divTrunc(6 * n - 2 * nn + 7 * w + ww + nee + 3 * ne + 8, 16));
+                },
+            };
+        }
+
+        /// Records the decoded sample and advances to the next position.
+        pub inline fn record(self: Self, sample: i32) void {
+            const s = self.state;
+            if (s.self_correcting) |*sc| {
+                sc.record(self.sc.?, sample);
+            }
+            const grad = s.w -% s.nw +% s.n;
+            s.curr_row[s.x] = sample;
+            s.x += 1;
+            if (s.x >= s.width) {
+                s.y += 1;
+                s.x = 0;
+                std.mem.swap([]i32, &s.prev_row, &s.curr_row);
+                s.prev_grad = 0;
+                const n = s.prev_row[0];
+                s.n = n;
+                s.w = n;
+                s.nw = n;
             } else {
-                s.nw = s.n;
-                s.n = s.prev_row[s.x];
+                s.prev_grad = grad;
+                s.w = sample;
+                if (s.y == 0) {
+                    s.nw = sample;
+                    s.n = sample;
+                } else {
+                    s.nw = s.n;
+                    s.n = s.prev_row[s.x];
+                }
             }
         }
-    }
-};
+    };
+}
 
 test "gradient predictor over a small channel" {
     var state = PredictorState{};
@@ -438,7 +439,7 @@ test "gradient predictor over a small channel" {
     const expected = [_]i32{ 0, 10, 20, 10, 20, 30 };
     for (samples, expected) |sample, pred| {
         const props = state.properties(true);
-        try std.testing.expectEqual(pred, props.predict(.gradient, true));
+        try std.testing.expectEqual(pred, props.predict(.gradient));
         props.record(sample);
     }
     try std.testing.expectEqual(@as(u32, 2), state.y);
@@ -451,11 +452,11 @@ test "self-correcting predictor stays within the neighbourhood on flat data" {
     try state.reset(std.testing.allocator, 4, &.{}, &wp);
     for (0..12) |_| {
         const props = state.properties(true);
-        const pred = props.predict(.self_correcting, true);
+        const pred = props.predict(.self_correcting);
         try std.testing.expect(pred >= 0 and pred <= 100);
         props.record(100);
     }
     const props = state.properties(true);
-    try std.testing.expectEqual(@as(i32, 100), props.predict(.self_correcting, true));
+    try std.testing.expectEqual(@as(i32, 100), props.predict(.self_correcting));
     try std.testing.expectEqual(@as(i32, 0), props.get(15));
 }

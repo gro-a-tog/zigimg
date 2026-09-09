@@ -1109,6 +1109,7 @@ pub fn decodeVarDct(self: *const Frame, allocator: std.mem.Allocator, image: *co
         lf_xyb[c] = try FloatPlane.initUndefined(allocator, dims[0], dims[1]);
         coeffs[c] = try IntPlane.initUndefined(allocator, dims[0] * 8, dims[1] * 8);
     }
+    try parallel.prefault(par, &.{ std.mem.sliceAsBytes(coeffs[0].data), std.mem.sliceAsBytes(coeffs[1].data), std.mem.sliceAsBytes(coeffs[2].data) });
 
     var shifts_buf: [MAX_DOWNSAMPLING_PASSES + 1]PassShift = undefined;
     const pass_shifts = header.passShifts(&shifts_buf);

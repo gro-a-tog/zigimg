@@ -273,7 +273,7 @@ pub const Palette = struct {
                     const props = state.properties(true);
                     var value = target.get(x, y);
                     if (need_delta.items[idx][0] == x and need_delta.items[idx][1] == y) {
-                        value +%= props.predict(self.d_pred, true);
+                        value +%= props.predict(self.d_pred);
                         target.set(x, y, value);
                         idx += 1;
                         if (idx >= need_delta.items.len) break :outer;
