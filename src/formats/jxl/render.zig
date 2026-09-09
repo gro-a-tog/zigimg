@@ -248,52 +248,107 @@ pub const RenderInput = struct {
     par: parallel.Parallel = .serial,
 };
 
-/// Upsamples a chroma-subsampled channel to the full colour sample size
-/// with libjxl's 1:3 / 3:1 interpolation.
-fn upsampleJpegChannel(allocator: std.mem.Allocator, plane: *const FloatPlane, shift: vardct.ChannelShift, width: usize, height: usize) Error!FloatPlane {
-    var out = try FloatPlane.init(allocator, width, height);
-    errdefer out.deinit(allocator);
-    const h_up = shift.hshift == 0;
-    const v_up = shift.vshift == 0;
-    const src_height = @min(plane.height, if (v_up) height else (height + 1) / 2);
+/// The 1:3 / 3:1 chroma interpolation of a strip of output rows. When both
+/// directions double, the horizontally interpolated rows are kept in a ring
+/// of three rows while the vertical pass consumes them.
+const ChromaTask = struct {
+    src: FloatGrid,
+    dst: FloatGrid,
+    horizontal: bool,
+    vertical: bool,
+    allocator: std.mem.Allocator,
 
-    for (0..src_height) |y| {
-        const row = plane.row(y);
-        const out_row = out.row(y);
-        if (h_up) {
-            @memcpy(out_row, row[0..width]);
-            continue;
+    const vec_len = std.simd.suggestVectorLength(f32) orelse 4;
+
+    fn run(t: ChromaTask, start: usize, end: usize) Error!void {
+        if (!t.vertical) {
+            for (start..end) |y| horizontalRow(t.src.row(y), t.dst.row(y));
+            return;
         }
-        var prev = row[0];
-        for (0..row.len) |x| {
+        const src_height = t.src.height;
+        if (!t.horizontal) {
+            for (start..end) |oy| {
+                const rows = sourceRows(oy, src_height);
+                verticalRow(t.src.row(rows[0]), t.src.row(rows[1]), t.dst.row(oy));
+            }
+            return;
+        }
+        const width = t.dst.width;
+        const ring = try t.allocator.alloc(f32, 3 * width);
+        defer t.allocator.free(ring);
+        const first = sourceRows(start, src_height);
+        var loaded: isize = @as(isize, @intCast(@min(first[0], first[1]))) - 1;
+        for (start..end) |oy| {
+            const rows = sourceRows(oy, src_height);
+            const needed: isize = @intCast(@max(rows[0], rows[1]));
+            while (loaded < needed) {
+                loaded += 1;
+                horizontalRow(t.src.row(@intCast(loaded)), ring[(@as(usize, @intCast(loaded)) % 3) * width ..][0..width]);
+            }
+            verticalRow(ring[(rows[0] % 3) * width ..][0..width], ring[(rows[1] % 3) * width ..][0..width], t.dst.row(oy));
+        }
+    }
+
+    /// The source row of output row `oy` and the neighbour it leans on:
+    /// even rows use the row above, odd rows the row below.
+    fn sourceRows(oy: usize, src_height: usize) [2]usize {
+        const y = oy / 2;
+        const neighbour = if (oy % 2 == 0) (if (y == 0) 0 else y - 1) else @min(y + 1, src_height - 1);
+        return .{ y, neighbour };
+    }
+
+    fn horizontalRow(row: []const f32, out: []f32) void {
+        const V = @Vector(vec_len, f32);
+        const width = out.len;
+        var x: usize = 1;
+        // Lanes need a sample on each side and a full pair of outputs.
+        while (x + vec_len + 1 <= row.len and 2 * (x + vec_len) <= width) : (x += vec_len) {
+            const prev: V = row[x - 1 ..][0..vec_len].*;
+            const curr: V = row[x..][0..vec_len].*;
+            const next: V = row[x + 1 ..][0..vec_len].*;
+            const left = @as(V, @splat(0.25)) * prev + @as(V, @splat(0.75)) * curr;
+            const right = @as(V, @splat(0.75)) * curr + @as(V, @splat(0.25)) * next;
+            out[2 * x ..][0 .. 2 * vec_len].* = std.simd.interlace(.{ left, right });
+        }
+        var prev = row[if (x == 0) 0 else x - 1];
+        while (x < row.len) : (x += 1) {
             const curr = row[x];
             const next = if (x + 1 < row.len) row[x + 1] else curr;
-            const left = 0.25 * prev + 0.75 * curr;
-            const right = 0.75 * curr + 0.25 * next;
-            if (2 * x < width) out_row[2 * x] = left;
-            if (2 * x + 1 < width) out_row[2 * x + 1] = right;
+            if (2 * x < width) out[2 * x] = 0.25 * prev + 0.75 * curr;
+            if (2 * x + 1 < width) out[2 * x + 1] = 0.75 * curr + 0.25 * next;
             prev = curr;
         }
+        if (row.len > 0 and width > 0) out[0] = 0.25 * row[0] + 0.75 * row[0];
+        if (row.len > 0 and width > 1) out[1] = 0.75 * row[0] + 0.25 * (if (row.len > 1) row[1] else row[0]);
     }
-    if (!v_up) {
-        const prev_row = try allocator.alloc(f32, width);
-        defer allocator.free(prev_row);
-        @memcpy(prev_row, out.row(src_height - 1));
-        var y = src_height;
-        while (y > 0) {
-            y -= 1;
-            const curr = out.row(y);
-            const top_row = out.row(if (y == 0) 0 else y - 1);
-            for (0..width) |x| {
-                const c = curr[x];
-                const bottom = 0.25 * prev_row[x] + 0.75 * c;
-                const top = 0.75 * c + 0.25 * top_row[x];
-                prev_row[x] = c;
-                out.row(2 * y)[x] = top;
-                if (2 * y + 1 < height) out.row(2 * y + 1)[x] = bottom;
-            }
+
+    fn verticalRow(curr: []const f32, neighbour: []const f32, out: []f32) void {
+        const V = @Vector(vec_len, f32);
+        var x: usize = 0;
+        while (x + vec_len <= out.len) : (x += vec_len) {
+            const c: V = curr[x..][0..vec_len].*;
+            const n: V = neighbour[x..][0..vec_len].*;
+            out[x..][0..vec_len].* = @as(V, @splat(0.75)) * c + @as(V, @splat(0.25)) * n;
         }
+        while (x < out.len) : (x += 1) out[x] = 0.75 * curr[x] + 0.25 * neighbour[x];
     }
+};
+
+/// Upsamples a chroma-subsampled channel to the full colour sample size
+/// with libjxl's 1:3 / 3:1 interpolation.
+fn upsampleJpegChannel(allocator: std.mem.Allocator, par: parallel.Parallel, plane: *const FloatPlane, shift: vardct.ChannelShift, width: usize, height: usize) Error!FloatPlane {
+    const vertical = shift.vshift != 0;
+    const src_height = @min(plane.height, if (vertical) (height + 1) / 2 else height);
+    var out = try FloatPlane.initUndefined(allocator, width, height);
+    errdefer out.deinit(allocator);
+    const task = ChromaTask{
+        .src = plane.view().sub(0, 0, plane.width, src_height),
+        .dst = out.view(),
+        .horizontal = shift.hshift != 0,
+        .vertical = vertical,
+        .allocator = allocator,
+    };
+    try par.forStrips(height, 32, task, ChromaTask.run);
     return out;
 }
 
@@ -364,7 +419,7 @@ pub fn renderFrame(allocator: std.mem.Allocator, image_header: *const headers.Im
     for (planes.items, 0..) |*p, c| {
         const shift = vardct.ChannelShift.fromJpegUpsampling(frame_header.jpeg_upsampling, c);
         if (frame_header.do_ycbcr and (shift.hshift != 0 or shift.vshift != 0)) {
-            const up = try upsampleJpegChannel(allocator, p, shift, width, height);
+            const up = try upsampleJpegChannel(allocator, input.par, p, shift, width, height);
             p.deinit(allocator);
             p.* = up;
         } else if (p.width != width or p.height != height) {
