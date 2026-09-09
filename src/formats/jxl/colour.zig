@@ -118,103 +118,263 @@ pub fn xyzToPrimariesMat(p: [3][2]f32, wp: [2]f32) Mat3 {
 //------------------------------------------------------------------------------
 // XYB and YCbCr
 
+//------------------------------------------------------------------------------
+// Vector kernels
+
+const vec_len = std.simd.suggestVectorLength(f32) orelse 4;
+
+/// Runs `body(n, ctx, i)` over `len` samples: whole vectors of `vec_len`
+/// lanes, then the remaining samples one lane at a time.
+inline fn forLanes(len: usize, ctx: anytype, comptime body: anytype) void {
+    var i: usize = 0;
+    while (i + vec_len <= len) : (i += vec_len) body(vec_len, ctx, i);
+    while (i < len) : (i += 1) body(1, ctx, i);
+}
+
+inline fn load(comptime n: usize, samples: []const f32, i: usize) @Vector(n, f32) {
+    return samples[i..][0..n].*;
+}
+
+inline fn store(comptime n: usize, samples: []f32, i: usize, v: @Vector(n, f32)) void {
+    samples[i..][0..n].* = v;
+}
+
+/// Horner evaluation of a rational polynomial, fused like libjxl's.
+inline fn rational(comptime n: usize, x: @Vector(n, f32), comptime p: []const f32, comptime q: []const f32) @Vector(n, f32) {
+    const V = @Vector(n, f32);
+    var num: V = @splat(p[p.len - 1]);
+    var den: V = @splat(q[q.len - 1]);
+    comptime var i = p.len - 1;
+    inline while (i > 0) : (i -= 1) {
+        num = @mulAdd(V, num, x, @splat(p[i - 1]));
+        den = @mulAdd(V, den, x, @splat(q[i - 1]));
+    }
+    return num / den;
+}
+
+/// log2 with a rational polynomial on the mantissa (libjxl's FastLog2f).
+inline fn fastLog2(comptime n: usize, x: @Vector(n, f32)) @Vector(n, f32) {
+    const V = @Vector(n, f32);
+    const I = @Vector(n, i32);
+    const p = [_]f32{ -1.8503833400518310e-06, 1.4287160470083755e+00, 7.4245873327820566e-01 };
+    const q = [_]f32{ 9.9032814277590719e-01, 1.0096718572241148e+00, 1.7409343003366853e-01 };
+    const U = @Vector(n, u32);
+    const x_bits: I = @bitCast(x);
+    // Range reduction to [-1/3, 1/3].
+    const exp_bits = x_bits -% @as(I, @splat(0x3f2aaaab));
+    const exp_shifted = exp_bits >> @splat(23);
+    const mantissa: V = @bitCast(x_bits -% @as(I, @bitCast(@as(U, @bitCast(exp_shifted)) << @splat(23))));
+    const exp_val: V = @floatFromInt(exp_shifted);
+    return rational(n, mantissa - @as(V, @splat(1.0)), &p, &q) + exp_val;
+}
+
+/// 2^x with a rational polynomial on the fraction (libjxl's FastPow2f).
+/// Exponents are clamped to the normal float range.
+inline fn fastPow2(comptime n: usize, x_in: @Vector(n, f32)) @Vector(n, f32) {
+    const V = @Vector(n, f32);
+    const I = @Vector(n, i32);
+    const x = std.math.clamp(x_in, @as(V, @splat(-126.0)), @as(V, @splat(126.0)));
+    const floor_x = @floor(x);
+    const exp: V = @bitCast((@as(I, @intFromFloat(floor_x)) + @as(I, @splat(127))) << @splat(23));
+    const frac = x - floor_x;
+    var num = frac + @as(V, @splat(1.01749063e+01));
+    num = @mulAdd(V, num, frac, @splat(4.88687798e+01));
+    num = @mulAdd(V, num, frac, @splat(9.85506591e+01));
+    num *= exp;
+    var den = @mulAdd(V, frac, @splat(2.10242958e-01), @splat(-2.22328856e-02));
+    den = @mulAdd(V, den, frac, @splat(-1.94414990e+01));
+    den = @mulAdd(V, den, frac, @splat(9.85506633e+01));
+    return num / den;
+}
+
+/// base^exponent for bases in the normal positive range, accurate to about
+/// 1e-6 (libjxl's FastPowf). Callers clamp bases whose lanes are discarded.
+inline fn fastPow(comptime n: usize, base: @Vector(n, f32), exponent: @Vector(n, f32)) @Vector(n, f32) {
+    return fastPow2(n, fastLog2(n, base) * exponent);
+}
+
+inline fn copysign(comptime n: usize, magnitude: @Vector(n, f32), sign_of: @Vector(n, f32)) @Vector(n, f32) {
+    const U = @Vector(n, u32);
+    const sign_bit: U = @splat(0x8000_0000);
+    return @bitCast((@as(U, @bitCast(magnitude)) & ~sign_bit) | (@as(U, @bitCast(sign_of)) & sign_bit));
+}
+
+//------------------------------------------------------------------------------
+// Colour spaces
+
+const XybContext = struct {
+    x: []f32,
+    y: []f32,
+    b: []f32,
+    cbrt_bias: [3]f32,
+    bias: [3]f32,
+    itscale: f32,
+    inv: [3][3]f32,
+
+    inline fn body(comptime n: usize, ctx: XybContext, i: usize) void {
+        const V = @Vector(n, f32);
+        const px = load(n, ctx.x, i);
+        const py = load(n, ctx.y, i);
+        const pb = load(n, ctx.b, i);
+        const g_l = py + px - @as(V, @splat(ctx.cbrt_bias[0]));
+        const g_m = py - px - @as(V, @splat(ctx.cbrt_bias[1]));
+        const g_s = pb - @as(V, @splat(ctx.cbrt_bias[2]));
+        const itscale: V = @splat(ctx.itscale);
+        const l = @mulAdd(V, g_l * g_l, g_l, @splat(ctx.bias[0])) * itscale;
+        const m = @mulAdd(V, g_m * g_m, g_m, @splat(ctx.bias[1])) * itscale;
+        const s = @mulAdd(V, g_s * g_s, g_s, @splat(ctx.bias[2])) * itscale;
+        const inv = ctx.inv;
+        store(n, ctx.x, i, @as(V, @splat(inv[0][0])) * l + @as(V, @splat(inv[0][1])) * m + @as(V, @splat(inv[0][2])) * s);
+        store(n, ctx.y, i, @as(V, @splat(inv[1][0])) * l + @as(V, @splat(inv[1][1])) * m + @as(V, @splat(inv[1][2])) * s);
+        store(n, ctx.b, i, @as(V, @splat(inv[2][0])) * l + @as(V, @splat(inv[2][1])) * m + @as(V, @splat(inv[2][2])) * s);
+    }
+};
+
 /// XYB to linear sRGB in place, given the opsin inverse matrix of the image.
 pub fn xybToLinearSrgb(x: []f32, y: []f32, b: []f32, oim: *const headers.OpsinInverseMatrix, intensity_target: f32) void {
-    const itscale = 255.0 / intensity_target;
     const ob = oim.opsin_bias;
-    const cbrt_ob = [3]f32{ std.math.cbrt(ob[0]), std.math.cbrt(ob[1]), std.math.cbrt(ob[2]) };
-    const inv = oim.inv_mat;
-    for (x, y, b) |*px, *py, *pb| {
-        const g_l = py.* + px.* - cbrt_ob[0];
-        const g_m = py.* - px.* - cbrt_ob[1];
-        const g_s = pb.* - cbrt_ob[2];
-        const l = @mulAdd(f32, g_l * g_l, g_l, ob[0]) * itscale;
-        const m = @mulAdd(f32, g_m * g_m, g_m, ob[1]) * itscale;
-        const s = @mulAdd(f32, g_s * g_s, g_s, ob[2]) * itscale;
-        px.* = inv[0][0] * l + inv[0][1] * m + inv[0][2] * s;
-        py.* = inv[1][0] * l + inv[1][1] * m + inv[1][2] * s;
-        pb.* = inv[2][0] * l + inv[2][1] * m + inv[2][2] * s;
-    }
+    const ctx = XybContext{
+        .x = x,
+        .y = y,
+        .b = b,
+        .cbrt_bias = .{ std.math.cbrt(ob[0]), std.math.cbrt(ob[1]), std.math.cbrt(ob[2]) },
+        .bias = ob,
+        .itscale = 255.0 / intensity_target,
+        .inv = oim.inv_mat,
+    };
+    forLanes(x.len, ctx, XybContext.body);
 }
+
+const YcbcrContext = struct {
+    cb: []f32,
+    y: []f32,
+    cr: []f32,
+
+    inline fn body(comptime n: usize, ctx: YcbcrContext, i: usize) void {
+        const V = @Vector(n, f32);
+        const c_b = load(n, ctx.cb, i);
+        const luma = load(n, ctx.y, i) + @as(V, @splat(128.0 / 255.0));
+        const c_r = load(n, ctx.cr, i);
+        store(n, ctx.cb, i, @mulAdd(V, c_r, @splat(1.402), luma));
+        store(n, ctx.y, i, @mulAdd(V, c_b, @splat(-0.114 * 1.772 / 0.587), @mulAdd(V, c_r, @splat(-0.299 * 1.402 / 0.587), luma)));
+        store(n, ctx.cr, i, @mulAdd(V, c_b, @splat(1.772), luma));
+    }
+};
 
 /// YCbCr (channels in Cb, Y, Cr order) to RGB in place.
 pub fn ycbcrToRgb(cb: []f32, y: []f32, cr: []f32) void {
-    for (cb, y, cr) |*pr, *pg, *pb| {
-        const c_b = pr.*;
-        const luma = pg.* + 128.0 / 255.0;
-        const c_r = pb.*;
-        pr.* = @mulAdd(f32, c_r, 1.402, luma);
-        pg.* = @mulAdd(f32, c_b, -0.114 * 1.772 / 0.587, @mulAdd(f32, c_r, -0.299 * 1.402 / 0.587, luma));
-        pb.* = @mulAdd(f32, c_b, 1.772, luma);
+    forLanes(cb.len, YcbcrContext{ .cb = cb, .y = y, .cr = cr }, YcbcrContext.body);
+}
+
+const MatrixContext = struct {
+    r: []f32,
+    g: []f32,
+    b: []f32,
+    mat: Mat3,
+
+    inline fn body(comptime n: usize, ctx: MatrixContext, i: usize) void {
+        const V = @Vector(n, f32);
+        const r = load(n, ctx.r, i);
+        const g = load(n, ctx.g, i);
+        const b = load(n, ctx.b, i);
+        const m = ctx.mat;
+        store(n, ctx.r, i, @as(V, @splat(m[0])) * r + @as(V, @splat(m[1])) * g + @as(V, @splat(m[2])) * b);
+        store(n, ctx.g, i, @as(V, @splat(m[3])) * r + @as(V, @splat(m[4])) * g + @as(V, @splat(m[5])) * b);
+        store(n, ctx.b, i, @as(V, @splat(m[6])) * r + @as(V, @splat(m[7])) * g + @as(V, @splat(m[8])) * b);
     }
+};
+
+/// Applies a 3x3 matrix to three planes in place.
+pub fn applyMatrix(r: []f32, g: []f32, b: []f32, mat: Mat3) void {
+    forLanes(r.len, MatrixContext{ .r = r, .g = g, .b = b, .mat = mat }, MatrixContext.body);
 }
 
 //------------------------------------------------------------------------------
 // Transfer functions
 
-const srgb_powtable_upper = [16]u8{ 0x00, 0x0a, 0x19, 0x26, 0x32, 0x41, 0x4d, 0x5c, 0x68, 0x75, 0x83, 0x8f, 0xa0, 0xaa, 0xb9, 0xc6 };
-const srgb_powtable_lower = [16]u8{ 0x00, 0xb7, 0x04, 0x0d, 0xcb, 0xe7, 0x41, 0x68, 0x51, 0xd1, 0xeb, 0xf2, 0x00, 0xb7, 0x04, 0x0d };
+const SrgbContext = struct {
+    samples: []f32,
 
-/// Linear to sRGB, libjxl's fast approximation.
+    // libjxl's rational polynomial approximations (error about 5e-7).
+    const to_srgb_p = [_]f32{ -5.135152395e-04, 5.287254571e-03, 3.903842876e-01, 1.474205315e+00, 7.352629620e-01 };
+    const to_srgb_q = [_]f32{ 1.004519624e-02, 3.036675394e-01, 1.340816930e+00, 9.258482155e-01, 2.424867759e-02 };
+    const to_linear_p = [_]f32{ 2.200248328e-4, 1.043637593e-2, 1.624820318e-1, 7.961564959e-1, 8.210152774e-1 };
+    const to_linear_q = [_]f32{ 2.631846970e-1, 1.076976492, 4.987528350e-1, -5.512498495e-2, 6.521209011e-3 };
+
+    inline fn encode(comptime n: usize, ctx: SrgbContext, i: usize) void {
+        const V = @Vector(n, f32);
+        const x = load(n, ctx.samples, i);
+        const a = @abs(x);
+        const linear = a * @as(V, @splat(12.92));
+        const poly = rational(n, @sqrt(a), &to_srgb_p, &to_srgb_q);
+        const magnitude = @select(f32, a > @as(V, @splat(0.0031308)), poly, linear);
+        store(n, ctx.samples, i, copysign(n, magnitude, x));
+    }
+
+    inline fn decode(comptime n: usize, ctx: SrgbContext, i: usize) void {
+        const V = @Vector(n, f32);
+        const x = load(n, ctx.samples, i);
+        const a = @abs(x);
+        const linear = a * @as(V, @splat(1.0 / 12.92));
+        const poly = rational(n, a, &to_linear_p, &to_linear_q);
+        const magnitude = @select(f32, a > @as(V, @splat(0.04045)), poly, linear);
+        store(n, ctx.samples, i, copysign(n, magnitude, x));
+    }
+};
+
+/// Linear to sRGB, with libjxl's approximation.
 pub fn linearToSrgb(samples: []f32) void {
-    for (samples) |*s| {
-        const bits: u32 = @as(u32, @bitCast(s.*)) & 0x7fff_ffff;
-        const v_adj: f32 = @bitCast((bits | 0x3e80_0000) & 0x3eff_ffff);
-        var pow: f32 = 0.059914046;
-        pow = pow * v_adj - 0.10889456;
-        pow = pow * v_adj + 0.107963754;
-        pow = pow * v_adj + 0.018092343;
-        const idx: usize = ((bits >> 23) -% 118) & 0xf;
-        const mul: f32 = @bitCast(@as(u32, 0x4000_0000) | (@as(u32, srgb_powtable_upper[idx]) << 18) | (@as(u32, srgb_powtable_lower[idx]) << 10));
-        const v: f32 = @bitCast(bits);
-        const small = v * 12.92;
-        const acc = pow * mul - 0.055;
-        s.* = std.math.copysign(if (v <= 0.0031308) small else acc, s.*);
-    }
+    forLanes(samples.len, SrgbContext{ .samples = samples }, SrgbContext.encode);
 }
 
-/// sRGB to linear, a rational polynomial approximation.
+/// sRGB to linear, with libjxl's approximation.
 pub fn srgbToLinear(samples: []f32) void {
-    const p = [5]f32{ 2.200248328e-4, 1.043637593e-2, 1.624820318e-1, 7.961564959e-1, 8.210152774e-1 };
-    const q = [5]f32{ 2.631846970e-1, 1.076976492, 4.987528350e-1, -5.512498495e-2, 6.521209011e-3 };
-    for (samples) |*x| {
-        const a = @abs(x.*);
-        const v = if (a <= 0.04045) a / 12.92 else rationalPoly(a, p, q);
-        x.* = std.math.copysign(v, x.*);
-    }
+    forLanes(samples.len, SrgbContext{ .samples = samples }, SrgbContext.decode);
 }
 
-fn rationalPoly(x: f32, p: [5]f32, q: [5]f32) f32 {
-    var num = p[4];
-    var den = q[4];
-    var i: usize = 4;
-    while (i > 0) {
-        i -= 1;
-        num = num * x + p[i];
-        den = den * x + q[i];
+const Bt709Context = struct {
+    samples: []f32,
+
+    inline fn encode(comptime n: usize, ctx: Bt709Context, i: usize) void {
+        const V = @Vector(n, f32);
+        const x = load(n, ctx.samples, i);
+        const low = x * @as(V, @splat(4.5));
+        const hi = @mulAdd(V, @splat(1.099), fastPow(n, @max(x, @as(V, @splat(0.018))), @splat(0.45)), @splat(-0.099));
+        store(n, ctx.samples, i, @select(f32, x <= @as(V, @splat(0.018)), low, hi));
     }
-    return num / den;
-}
+
+    inline fn decode(comptime n: usize, ctx: Bt709Context, i: usize) void {
+        const V = @Vector(n, f32);
+        const x = load(n, ctx.samples, i);
+        const low = x * @as(V, @splat(1.0 / 4.5));
+        const hi = fastPow(n, @mulAdd(V, @max(x, @as(V, @splat(0.081))), @splat(1.0 / 1.099), @splat(0.099 / 1.099)), @splat(1.0 / 0.45));
+        store(n, ctx.samples, i, @select(f32, x < @as(V, @splat(0.081)), low, hi));
+    }
+};
 
 pub fn linearToBt709(samples: []f32) void {
-    for (samples) |*x| {
-        const a = x.*;
-        x.* = if (a <= 0.018) 4.5 * a else std.math.pow(f32, a, 0.45) * 1.099 - 0.099;
-    }
+    forLanes(samples.len, Bt709Context{ .samples = samples }, Bt709Context.encode);
 }
 
 pub fn bt709ToLinear(samples: []f32) void {
-    for (samples) |*x| {
-        const a = x.*;
-        x.* = if (a <= 0.081) a / 4.5 else std.math.pow(f32, a * (1.0 / 1.099) + 0.099 / 1.099, 1.0 / 0.45);
-    }
+    forLanes(samples.len, Bt709Context{ .samples = samples }, Bt709Context.decode);
 }
 
-pub fn applyGamma(samples: []f32, gamma: f32) void {
-    for (samples) |*x| {
-        const a = x.*;
-        x.* = if (a <= 1e-7) 0.0 else std.math.pow(f32, a, gamma);
+const GammaContext = struct {
+    samples: []f32,
+    gamma: f32,
+
+    inline fn body(comptime n: usize, ctx: GammaContext, i: usize) void {
+        const V = @Vector(n, f32);
+        const x = load(n, ctx.samples, i);
+        const powered = fastPow(n, @max(x, @as(V, @splat(1e-7))), @splat(ctx.gamma));
+        store(n, ctx.samples, i, @select(f32, x <= @as(V, @splat(1e-7)), @as(V, @splat(0.0)), powered));
     }
+};
+
+/// Raises samples to `gamma`; samples at or below 1e-7 become 0.
+pub fn applyGamma(samples: []f32, gamma: f32) void {
+    forLanes(samples.len, GammaContext{ .samples = samples, .gamma = gamma }, GammaContext.body);
 }
 
 const pq_m1: f32 = 2610.0 / 16384.0;
@@ -390,12 +550,7 @@ pub fn linearSrgbToEncoding(r: []f32, g: []f32, b: []f32, encoding: headers.Colo
         mat = matmul3(adaptMat(illuminant_d65, target_wp), mat);
         if (encoding.color_space == .rgb) {
             mat = matmul3(xyzToPrimariesMat(target_primaries, target_wp), mat);
-            for (r, g, b) |*pr, *pg, *pb| {
-                const out = matmul3vec(mat, .{ pr.*, pg.*, pb.* });
-                pr.* = out[0];
-                pg.* = out[1];
-                pb.* = out[2];
-            }
+            applyMatrix(r, g, b, mat);
         } else {
             // Luminance only.
             for (r, g, b) |*pr, pg, pb| pr.* = mat[3] * pr.* + mat[4] * pg + mat[5] * pb;
@@ -409,6 +564,14 @@ pub fn linearSrgbToEncoding(r: []f32, g: []f32, b: []f32, encoding: headers.Colo
     var channels = [3][]f32{ r, g, b };
     applyTransferFunction(channels[0..num_channels], encoding.transfer_function, hdr);
     return num_channels;
+}
+
+test "fast pow matches pow" {
+    const bases = [_]f32{ 1e-6, 0.018, 0.1, 0.5, 0.999, 1.0, 3.7, 1000.0 };
+    for (bases) |b| {
+        const got = fastPow(1, @splat(b), @splat(0.45))[0];
+        try std.testing.expectApproxEqRel(std.math.pow(f32, b, 0.45), got, 1e-5);
+    }
 }
 
 test "sRGB transfer round trip" {

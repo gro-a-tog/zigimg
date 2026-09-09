@@ -2,7 +2,8 @@
 //! the recursive DCT used for every DCTnxm block type, and the special
 //! DCT2, DCT4, Hornuss, DCT4x8 and AFV transforms of 8x8 blocks.
 //!
-//! Port of jxl-oxide (crates/jxl-render/src/vardct/generic), scalar for now.
+//! Port of jxl-oxide (crates/jxl-render/src/vardct/generic); the DCT runs
+//! on `@Vector` lanes spanning adjacent columns of a block.
 
 const std = @import("std");
 const grid = @import("grid.zig");
@@ -40,27 +41,6 @@ fn secHalfTable(comptime n: usize) [n / 2]f32 {
     };
 }
 
-const sec_half_4 = secHalfTable(4);
-const sec_half_8 = secHalfTable(8);
-const sec_half_16 = secHalfTable(16);
-const sec_half_32 = secHalfTable(32);
-const sec_half_64 = secHalfTable(64);
-const sec_half_128 = secHalfTable(128);
-const sec_half_256 = secHalfTable(256);
-
-fn secHalf(n: usize) []const f32 {
-    return switch (n) {
-        4 => &sec_half_4,
-        8 => &sec_half_8,
-        16 => &sec_half_16,
-        32 => &sec_half_32,
-        64 => &sec_half_64,
-        128 => &sec_half_128,
-        256 => &sec_half_256,
-        else => unreachable,
-    };
-}
-
 /// DCT scaling factors for the LF coefficients of large blocks,
 /// precomputed for c = 0..32 and b = 256.
 const scale_f_table = [32]f32{
@@ -79,242 +59,201 @@ pub inline fn scaleF(c: usize, logb: usize) f32 {
 }
 
 //------------------------------------------------------------------------------
-// One-dimensional DCT
+// One-dimensional DCT on vector lanes
 
-inline fn dct4(input: [4]f32, direction: Direction) [4]f32 {
-    const sec0: f32 = 0.5411961;
-    const sec1: f32 = 1.306563;
-    if (direction == .forward) {
-        const sum03 = input[0] + input[3];
-        const sum12 = input[1] + input[2];
-        const tmp0 = (input[0] - input[3]) * sec0;
-        const tmp1 = (input[1] - input[2]) * sec1;
-        const out0 = (tmp0 + tmp1) / 4.0;
-        const out1 = (tmp0 - tmp1) / 4.0;
-        return .{ (sum03 + sum12) / 4.0, out0 * SQRT2 + out1, (sum03 - sum12) / 4.0, out1 };
-    }
-    const tmp0 = input[1] * SQRT2;
-    const tmp1 = input[1] + input[3];
-    const out0 = (tmp0 + tmp1) * sec0;
-    const out1 = (tmp0 - tmp1) * sec1;
-    const sum02 = input[0] + input[2];
-    const sub02 = input[0] - input[2];
-    return .{ sum02 + out0, sub02 + out1, sub02 - out1, sum02 - out0 };
-}
+const vec_len = std.simd.suggestVectorLength(f32) orelse 4;
 
-/// In-place DCT of a power-of-two length; `scratch` must be as long as `io`.
-pub fn dct1d(io: []f32, scratch: []f32, direction: Direction) void {
-    const n = io.len;
-    std.debug.assert(scratch.len >= n);
-    if (n <= 1) return;
-    if (n == 2) {
-        const tmp0 = io[0] + io[1];
-        const tmp1 = io[0] - io[1];
-        if (direction == .forward) {
-            io[0] = tmp0 / 2.0;
-            io[1] = tmp1 / 2.0;
-        } else {
-            io[0] = tmp0;
-            io[1] = tmp1;
+/// The recursive DCT of `n` elements, each a vector of `lanes` independent
+/// columns, so that one call transforms `lanes` columns of a block.
+fn Dct1d(comptime n: usize, comptime lanes: usize) type {
+    return struct {
+        const V = @Vector(lanes, f32);
+        const half = n / 2;
+
+        inline fn splat(x: f32) V {
+            return @splat(x);
         }
-        return;
-    }
-    if (n == 4) {
-        const out = dct4(.{ io[0], io[1], io[2], io[3] }, direction);
-        @memcpy(io[0..4], &out);
-        return;
-    }
-    if (n == 8) {
-        const sec = &sec_half_8;
-        if (direction == .forward) {
-            const input0 = [4]f32{ (io[0] + io[7]) / 2.0, (io[1] + io[6]) / 2.0, (io[2] + io[5]) / 2.0, (io[3] + io[4]) / 2.0 };
-            const input1 = [4]f32{
-                (io[0] - io[7]) * sec[0] / 2.0,
-                (io[1] - io[6]) * sec[1] / 2.0,
-                (io[2] - io[5]) * sec[2] / 2.0,
-                (io[3] - io[4]) * sec[3] / 2.0,
-            };
-            const output0 = dct4(input0, .forward);
-            for (output0, 0..) |v, idx| io[idx * 2] = v;
-            var output1 = dct4(input1, .forward);
-            output1[0] *= SQRT2;
-            for (0..3) |idx| io[idx * 2 + 1] = output1[idx] + output1[idx + 1];
-            io[7] = output1[3];
-        } else {
-            const input0 = [4]f32{ io[0], io[2], io[4], io[6] };
-            const input1 = [4]f32{ io[1] * SQRT2, io[3] + io[1], io[5] + io[3], io[7] + io[5] };
-            const output0 = dct4(input0, .inverse);
-            const output1 = dct4(input1, .inverse);
-            for (sec, 0..) |s, idx| {
-                const r = output1[idx] * s;
-                io[idx] = output0[idx] + r;
-                io[7 - idx] = output0[idx] - r;
+
+        inline fn dct4(input: [4]V, comptime direction: Direction) [4]V {
+            const sec0 = splat(0.5411961);
+            const sec1 = splat(1.306563);
+            if (direction == .forward) {
+                const sum03 = input[0] + input[3];
+                const sum12 = input[1] + input[2];
+                const tmp0 = (input[0] - input[3]) * sec0;
+                const tmp1 = (input[1] - input[2]) * sec1;
+                const out0 = (tmp0 + tmp1) / splat(4.0);
+                const out1 = (tmp0 - tmp1) / splat(4.0);
+                return .{ (sum03 + sum12) / splat(4.0), out0 * splat(SQRT2) + out1, (sum03 - sum12) / splat(4.0), out1 };
+            }
+            const tmp0 = input[1] * splat(SQRT2);
+            const tmp1 = input[1] + input[3];
+            const out0 = (tmp0 + tmp1) * sec0;
+            const out1 = (tmp0 - tmp1) * sec1;
+            const sum02 = input[0] + input[2];
+            const sub02 = input[0] - input[2];
+            return .{ sum02 + out0, sub02 + out1, sub02 - out1, sum02 - out0 };
+        }
+
+        /// In place: element i of every column lives in `io[i]`.
+        fn run(io: *[n]V, comptime direction: Direction) void {
+            if (n <= 1) return;
+            if (n == 2) {
+                const tmp0 = io[0] + io[1];
+                const tmp1 = io[0] - io[1];
+                if (direction == .forward) {
+                    io[0] = tmp0 / splat(2.0);
+                    io[1] = tmp1 / splat(2.0);
+                } else {
+                    io[0] = tmp0;
+                    io[1] = tmp1;
+                }
+                return;
+            }
+            if (n == 4) {
+                io.* = dct4(io.*, direction);
+                return;
+            }
+            if (n == 8) {
+                const sec = secHalfTable(8);
+                if (direction == .forward) {
+                    const input0 = [4]V{ (io[0] + io[7]) / splat(2.0), (io[1] + io[6]) / splat(2.0), (io[2] + io[5]) / splat(2.0), (io[3] + io[4]) / splat(2.0) };
+                    const input1 = [4]V{
+                        (io[0] - io[7]) * splat(sec[0]) / splat(2.0),
+                        (io[1] - io[6]) * splat(sec[1]) / splat(2.0),
+                        (io[2] - io[5]) * splat(sec[2]) / splat(2.0),
+                        (io[3] - io[4]) * splat(sec[3]) / splat(2.0),
+                    };
+                    const output0 = dct4(input0, .forward);
+                    inline for (output0, 0..) |v, idx| io[idx * 2] = v;
+                    var output1 = dct4(input1, .forward);
+                    output1[0] *= splat(SQRT2);
+                    inline for (0..3) |idx| io[idx * 2 + 1] = output1[idx] + output1[idx + 1];
+                    io[7] = output1[3];
+                } else {
+                    const input0 = [4]V{ io[0], io[2], io[4], io[6] };
+                    const input1 = [4]V{ io[1] * splat(SQRT2), io[3] + io[1], io[5] + io[3], io[7] + io[5] };
+                    const output0 = dct4(input0, .inverse);
+                    const output1 = dct4(input1, .inverse);
+                    inline for (sec, 0..) |s, idx| {
+                        const r = output1[idx] * splat(s);
+                        io[idx] = output0[idx] + r;
+                        io[7 - idx] = output0[idx] - r;
+                    }
+                }
+                return;
+            }
+
+            const sec = comptime secHalfTable(n);
+            var input0: [half]V = undefined;
+            var input1: [half]V = undefined;
+            if (direction == .forward) {
+                for (0..half) |idx| {
+                    input0[idx] = (io[idx] + io[n - idx - 1]) / splat(2.0);
+                    input1[idx] = (io[idx] - io[n - idx - 1]) / splat(2.0);
+                }
+                for (&input1, sec) |*v, s| v.* *= splat(s);
+                Dct1d(half, lanes).run(&input0, .forward);
+                Dct1d(half, lanes).run(&input1, .forward);
+                input1[0] *= splat(SQRT2);
+                for (0..half - 1) |idx| input1[idx] += input1[idx + 1];
+                for (input0, 0..) |v, idx| io[idx * 2] = v;
+                for (input1, 0..) |v, idx| io[idx * 2 + 1] = v;
+            } else {
+                for (0..half) |idx| {
+                    input0[idx] = io[idx * 2];
+                    input1[idx] = io[idx * 2 + 1];
+                }
+                var idx: usize = 1;
+                while (idx < half) : (idx += 1) input1[half - idx] += input1[half - idx - 1];
+                input1[0] *= splat(SQRT2);
+                Dct1d(half, lanes).run(&input0, .inverse);
+                Dct1d(half, lanes).run(&input1, .inverse);
+                for (&input1, sec) |*v, s| v.* *= splat(s);
+                for (0..half) |i| {
+                    io[i] = input0[i] + input1[i];
+                    io[n - i - 1] = input0[i] - input1[i];
+                }
             }
         }
-        return;
-    }
+    };
+}
 
-    std.debug.assert(std.math.isPowerOfTwo(n));
-    const half = n / 2;
-    const input0 = scratch[0..half];
-    const input1 = scratch[half..n];
-    const sec = secHalf(n);
-    if (direction == .forward) {
-        for (0..half) |idx| {
-            input0[idx] = (io[idx] + io[n - idx - 1]) / 2.0;
-            input1[idx] = (io[idx] - io[n - idx - 1]) / 2.0;
-        }
-        for (input1, sec) |*v, s| v.* *= s;
-        dct1d(input0, io[0..half], .forward);
-        dct1d(input1, io[half..n], .forward);
-        input1[0] *= SQRT2;
-        for (0..half - 1) |idx| input1[idx] += input1[idx + 1];
-        for (input0, 0..) |v, idx| io[idx * 2] = v;
-        for (input1, 0..) |v, idx| io[idx * 2 + 1] = v;
-    } else {
-        for (0..half) |idx| {
-            input0[idx] = io[idx * 2];
-            input1[idx] = io[idx * 2 + 1];
-        }
-        var idx: usize = 1;
-        while (idx < half) : (idx += 1) input1[half - idx] += input1[half - idx - 1];
-        input1[0] *= SQRT2;
-        dct1d(input0, io[0..half], .inverse);
-        dct1d(input1, io[half..n], .inverse);
-        for (input1, sec) |*v, s| v.* *= s;
-        for (0..half) |i| {
-            io[i] = scratch[i] + scratch[i + half];
-            io[n - i - 1] = scratch[i] - scratch[i + half];
+const block_sizes = [_]usize{ 1, 2, 4, 8, 16, 32, 64, 128, 256 };
+
+/// In-place DCT of a power-of-two length (tests and reference use).
+pub fn dct1d(io: []f32, direction: Direction) void {
+    inline for (block_sizes) |n| {
+        if (io.len == n) {
+            var data: [n]@Vector(1, f32) = undefined;
+            for (&data, io) |*d, v| d.* = @splat(v);
+            switch (direction) {
+                .forward => Dct1d(n, 1).run(&data, .forward),
+                .inverse => Dct1d(n, 1).run(&data, .inverse),
+            }
+            for (io, data) |*v, d| v.* = d[0];
+            return;
         }
     }
+    unreachable;
 }
 
 //------------------------------------------------------------------------------
 // Two-dimensional DCT
 
-fn swapSamples(io: Grid, x0: usize, y0: usize, x1: usize, y1: usize) void {
-    const a = io.get(x0, y0);
-    io.set(x0, y0, io.get(x1, y1));
-    io.set(x1, y1, a);
+/// Transforms every column of a block along y (`n` samples, `row_stride`
+/// apart), `lanes` columns at a time; `width` must be a multiple of `lanes`.
+fn columnPass(comptime n: usize, comptime lanes: usize, ptr: [*]f32, row_stride: usize, width: usize, comptime direction: Direction) void {
+    var x: usize = 0;
+    while (x < width) : (x += lanes) {
+        var data: [n]@Vector(lanes, f32) = undefined;
+        for (&data, 0..) |*d, i| d.* = ptr[i * row_stride + x ..][0..lanes].*;
+        Dct1d(n, lanes).run(&data, direction);
+        for (data, 0..) |d, i| ptr[i * row_stride + x ..][0..lanes].* = d;
+    }
 }
 
-/// Transposes the square blocks of `block_size` tiling the view.
-fn transposeBlocks(io: Grid, block_size: usize) void {
-    var by: usize = 0;
-    while (by < io.height) : (by += block_size) {
-        var bx: usize = 0;
-        while (bx < io.width) : (bx += block_size) {
-            for (0..block_size) |dy| {
-                for (dy + 1..block_size) |dx| swapSamples(io, bx + dx, by + dy, bx + dy, by + dx);
-            }
+/// Writes the transpose of `io` into `out`, whose rows are `stride` apart.
+fn transposeInto(io: Grid, out: [*]f32, stride: usize) void {
+    for (0..io.height) |y| {
+        const row = io.row(y);
+        for (row, 0..) |v, x| out[x * stride + y] = v;
+    }
+}
+
+fn dct2dImpl(comptime width: usize, comptime height: usize, io: Grid, scratch: []f32, comptime direction: Direction) void {
+    if (width * height <= 1) return;
+    // The rows first, transformed as the columns of the transposed block.
+    if (width > 1) {
+        const transposed = scratch[0 .. width * height];
+        transposeInto(io, transposed.ptr, height);
+        columnPass(width, @min(vec_len, height), transposed.ptr, height, height, direction);
+        for (0..height) |y| {
+            const row = io.row(y);
+            for (row, 0..) |*v, x| v.* = transposed[x * height + y];
         }
     }
+    if (height > 1) columnPass(height, @min(vec_len, width), io.ptr, io.stride, width, direction);
 }
 
 /// In-place 2D DCT of a view whose sides are powers of two up to 256.
-/// `scratch` needs at least `2 * max(width, height)` samples.
+/// `scratch` needs at least `width * height` samples.
 pub fn dct2d(io: Grid, scratch: []f32, direction: Direction) void {
-    const width = io.width;
-    const height = io.height;
-    if (width * height <= 1) return;
-    const mul: f32 = if (direction == .forward) 0.5 else 1.0;
-
-    if (width == 2 and height == 1) {
-        const v0 = io.get(0, 0);
-        const v1 = io.get(1, 0);
-        io.set(0, 0, (v0 + v1) * mul);
-        io.set(1, 0, (v0 - v1) * mul);
-        return;
-    }
-    if (width == 1 and height == 2) {
-        const v0 = io.get(0, 0);
-        const v1 = io.get(0, 1);
-        io.set(0, 0, (v0 + v1) * mul);
-        io.set(0, 1, (v0 - v1) * mul);
-        return;
-    }
-    if (width == 2 and height == 2) {
-        const v00 = io.get(0, 0);
-        const v01 = io.get(1, 0);
-        const v10 = io.get(0, 1);
-        const v11 = io.get(1, 1);
-        io.set(0, 0, (v00 + v01 + v10 + v11) * mul * mul);
-        io.set(1, 0, (v00 - v01 + v10 - v11) * mul * mul);
-        io.set(0, 1, (v00 + v01 - v10 - v11) * mul * mul);
-        io.set(1, 1, (v00 - v01 - v10 + v11) * mul * mul);
-        return;
-    }
-
-    const longest = @max(width, height);
-    std.debug.assert(scratch.len >= 2 * longest);
-    const buf = scratch[0..longest];
-    const column = scratch[longest .. 2 * longest];
-
-    if (height == 1) {
-        dct1d(io.row(0), buf, direction);
-        return;
-    }
-    if (width == 1) {
-        for (0..height) |y| column[y] = io.get(0, y);
-        dct1d(column[0..height], buf, direction);
-        for (0..height) |y| io.set(0, y, column[y]);
-        return;
-    }
-    if (height == 2) {
-        const row0 = io.row(0);
-        const row1 = io.row(1);
-        for (row0, row1) |*v0, *v1| {
-            const tv0 = v0.*;
-            const tv1 = v1.*;
-            v0.* = (tv0 + tv1) * mul;
-            v1.* = (tv0 - tv1) * mul;
-        }
-        dct1d(row0, buf, direction);
-        dct1d(row1, buf, direction);
-        return;
-    }
-    if (width == 2) {
-        const row0 = column[0..height];
-        const row1 = buf[0..height];
-        for (0..height) |y| {
-            const v0 = io.get(0, y);
-            const v1 = io.get(1, y);
-            row0[y] = (v0 + v1) * mul;
-            row1[y] = (v0 - v1) * mul;
-        }
-        var scratch2: [256]f32 = undefined;
-        dct1d(row0, scratch2[0..height], direction);
-        dct1d(row1, scratch2[0..height], direction);
-        for (0..height) |y| {
-            io.set(0, y, row0[y]);
-            io.set(1, y, row1[y]);
-        }
-        return;
-    }
-
-    for (0..height) |y| dct1d(io.row(y), buf[0..width], direction);
-
-    const block_size = @min(width, height);
-    transposeBlocks(io, block_size);
-
-    if (block_size == height) {
-        // Rows are now `width / height` consecutive columns of length `height`.
-        for (0..height) |y| {
-            const grouped = io.row(y);
-            var start: usize = 0;
-            while (start < width) : (start += height) dct1d(grouped[start .. start + height], buf[0..height], direction);
-        }
-    } else {
-        // Columns of length `height` are spread over `height / width` row blocks.
-        const chunks = height / width;
-        for (0..width) |y| {
-            for (0..chunks) |idx| @memcpy(column[idx * width .. (idx + 1) * width], io.row(y + idx * block_size));
-            dct1d(column[0..height], buf[0..height], direction);
-            for (0..chunks) |idx| @memcpy(io.row(y + idx * block_size), column[idx * width .. (idx + 1) * width]);
+    std.debug.assert(scratch.len >= io.width * io.height);
+    inline for (block_sizes) |w| {
+        if (io.width == w) {
+            inline for (block_sizes) |h| {
+                if (io.height == h) {
+                    switch (direction) {
+                        .forward => dct2dImpl(w, h, io, scratch, .forward),
+                        .inverse => dct2dImpl(w, h, io, scratch, .inverse),
+                    }
+                    return;
+                }
+            }
         }
     }
-
-    transposeBlocks(io, block_size);
+    unreachable;
 }
 
 //------------------------------------------------------------------------------
@@ -476,7 +415,7 @@ pub const TransformKind = enum {
 };
 
 /// Inverse transform of a varblock's dequantised coefficients in place.
-/// `scratch` needs `2 * max(width, height)` samples.
+/// `scratch` needs `width * height` samples.
 pub fn inverseTransform(coeff: Grid, kind: TransformKind, scratch: []f32) void {
     switch (kind) {
         .dct => dct2d(coeff, scratch, .inverse),
@@ -619,19 +558,18 @@ fn referenceInverse(input: []const f32, output: []f32) void {
 }
 
 test "1D DCT matches the definition" {
-    var scratch: [64]f32 = undefined;
     inline for ([_]usize{ 2, 4, 8, 16, 32 }) |n| {
         var input: [n]f32 = undefined;
         for (&input, 0..) |*v, i| v.* = @as(f32, @floatFromInt((i * 7) % 5)) - 2.0 + @as(f32, @floatFromInt(i)) * 0.1;
         var expected: [n]f32 = undefined;
         referenceForward(&input, &expected);
         var io = input;
-        dct1d(&io, scratch[0..n], .forward);
+        dct1d(&io, .forward);
         for (io, expected) |a, e| try std.testing.expectApproxEqAbs(e, a, 1e-4);
 
         referenceInverse(&input, &expected);
         io = input;
-        dct1d(&io, scratch[0..n], .inverse);
+        dct1d(&io, .inverse);
         for (io, expected) |a, e| try std.testing.expectApproxEqAbs(e, a, 1e-3);
     }
 }
@@ -640,7 +578,7 @@ test "2D DCT round trip on a 16x8 block" {
     var data: [128]f32 = undefined;
     for (&data, 0..) |*v, i| v.* = @floatFromInt((i * 13) % 17);
     const original = data;
-    var scratch: [64]f32 = undefined;
+    var scratch: [128]f32 = undefined;
     const view = Grid{ .ptr = &data, .width = 16, .height = 8, .stride = 16 };
     dct2d(view, &scratch, .forward);
     dct2d(view, &scratch, .inverse);
@@ -656,5 +594,5 @@ test "computed twiddle factors match the reference tables" {
         }
         break :blk table;
     };
-    for (computed, sec_half_8) |c, r| try std.testing.expectApproxEqRel(r, c, 1e-6);
+    for (computed, secHalfTable(8)) |c, r| try std.testing.expectApproxEqRel(r, c, 1e-6);
 }

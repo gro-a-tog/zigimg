@@ -21,9 +21,7 @@ const Case = struct {
 
 const cases = [_]Case{
     .{ .name = "alpha_nonpremultiplied", .expected = true },
-    // The libjxl reference differs from this decoder (and from jxl-oxide, to
-    // the same extent) by up to 1.7e-4 while the case allows 3.8e-6.
-    .{ .name = "alpha_premultiplied", .expected = false },
+    .{ .name = "alpha_premultiplied", .expected = true },
     .{ .name = "alpha_triangles", .expected = true },
     .{ .name = "animation_icos4d", .expected = true },
     .{ .name = "animation_icos4d_5", .expected = true },

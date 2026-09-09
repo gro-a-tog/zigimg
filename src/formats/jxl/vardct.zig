@@ -949,7 +949,9 @@ pub const DequantMatrixSet = struct {
     /// The same matrices transposed.
     matrices_tr: [17][3][]f32,
 
-    pub fn read(allocator: std.mem.Allocator, br: *BitReader, bit_depth: u32, num_lf_groups: u32, global_tree: ?*const modular.MaTree) Error!DequantMatrixSet {
+    /// Reads the encodings of all 17 families and builds the matrices of
+    /// the families in `used`; the others are left empty.
+    pub fn read(allocator: std.mem.Allocator, br: *BitReader, bit_depth: u32, num_lf_groups: u32, global_tree: ?*const modular.MaTree, used: [17]bool) Error!DequantMatrixSet {
         var encodings: [17]DequantEncoding = undefined;
         var built: usize = 0;
         defer for (encodings[0..built]) |*e| e.deinit(allocator);
@@ -965,7 +967,13 @@ pub const DequantMatrixSet = struct {
             for (ms) |m| allocator.free(m);
             for (ts) |t| allocator.free(t);
         };
-        for (&set.matrices, &set.matrices_tr, dct_select_list, &encodings) |*matrix, *matrix_tr, dct_select, *e| {
+        for (&set.matrices, &set.matrices_tr, dct_select_list, &encodings, used) |*matrix, *matrix_tr, dct_select, *e, is_used| {
+            if (!is_used) {
+                matrix.* = @splat(&.{});
+                matrix_tr.* = @splat(&.{});
+                built_m += 1;
+                continue;
+            }
             matrix.* = try buildMatrix(allocator, dct_select, e);
             errdefer for (matrix.*) |m| allocator.free(m);
             const size = dct_select.matrixSize();
@@ -1008,8 +1016,8 @@ pub const HfGlobal = struct {
     passes: []HfPass,
     natural_orders: NaturalOrders,
 
-    pub fn read(allocator: std.mem.Allocator, br: *BitReader, bit_depth: u32, num_lf_groups: u32, num_groups: u32, num_passes: u32, hf_block_ctx: *const HfBlockContext, global_tree: ?*const modular.MaTree) Error!HfGlobal {
-        var dequant_matrices = try DequantMatrixSet.read(allocator, br, bit_depth, num_lf_groups, global_tree);
+    pub fn read(allocator: std.mem.Allocator, br: *BitReader, bit_depth: u32, num_lf_groups: u32, num_groups: u32, num_passes: u32, hf_block_ctx: *const HfBlockContext, global_tree: ?*const modular.MaTree, used_transforms: [17]bool) Error!HfGlobal {
+        var dequant_matrices = try DequantMatrixSet.read(allocator, br, bit_depth, num_lf_groups, global_tree, used_transforms);
         errdefer dequant_matrices.deinit(allocator);
         const num_hf_presets = 1 + try br.readBits(entropy.ceilLog2Plus1(num_groups - 1));
         var natural_orders = try NaturalOrders.init(allocator);
@@ -1409,6 +1417,17 @@ pub const DequantParams = struct {
     b_qm_scale: u32,
 };
 
+/// Dequantises eight coefficients: small ones are scaled by the quant bias,
+/// the others pulled towards zero by the bias numerator.
+inline fn dequantLanes(in: *const [8]i32, out: *[8]f32, matrix: *const [8]f32, quant_bias: f32, quant_bias_numerator: f32, mul: f32) void {
+    const V = @Vector(8, f32);
+    const q: V = @floatFromInt(@as(@Vector(8, i32), in.*));
+    const small = q * @as(V, @splat(quant_bias));
+    const large = q - @as(V, @splat(quant_bias_numerator)) / q;
+    const v = @select(f32, @abs(q) <= @as(V, @splat(1.0)), small, large);
+    out.* = v * @as(V, matrix.*) * @as(V, @splat(mul));
+}
+
 /// Dequantises the HF coefficients of a group (X, Y, B).
 pub fn dequantHfVarblock(coeff_in: [3]IntGrid, coeff_out: [3]FloatGrid, hf_meta: *const HfMetadata, block_left: usize, block_top: usize, block_width: usize, block_height: usize, jpeg_upsampling: [3]u32, params: DequantParams) void {
     const qm_scale = [3]f32{
@@ -1439,15 +1458,8 @@ pub fn dequantHfVarblock(coeff_in: [3]IntGrid, coeff_out: [3]FloatGrid, hf_meta:
                 const in_row = coeff_in[channel].row(top + y)[left .. left + width];
                 const out_row = coeff_out[channel].row(top + y)[left .. left + width];
                 const matrix_row = matrix[y * width ..][0..width];
-                for (in_row, out_row, matrix_row) |q, *o, m| {
-                    var v: f32 = @floatFromInt(q);
-                    if (@abs(v) <= 1.0) {
-                        v *= quant_bias;
-                    } else {
-                        v -= quant_bias_numerator / v;
-                    }
-                    o.* = v * m * mul;
-                }
+                var x: usize = 0;
+                while (x < width) : (x += 8) dequantLanes(in_row[x..][0..8], out_row[x..][0..8], matrix_row[x..][0..8], quant_bias, quant_bias_numerator, mul);
             }
         }
     }

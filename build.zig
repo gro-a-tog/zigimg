@@ -1,4 +1,5 @@
-const Build = @import("std").Build;
+const std = @import("std");
+const Build = std.Build;
 
 pub fn build(b: *Build) void {
     const target = b.standardTargetOptions(.{});
@@ -34,4 +35,27 @@ pub fn build(b: *Build) void {
     const build_only_test_step = b.step("test_build_only", "Build the tests but does not run it");
     build_only_test_step.dependOn(&zigimg_build_test.step);
     build_only_test_step.dependOn(b.getInstallStep());
+
+    // JPEG XL decoding benchmark: zig build bench -Doptimize=ReleaseFast [-Dthreads=N] [-Dreps=N] [-Dfiles=a.jxl,b.jxl]
+    const bench = b.addExecutable(.{
+        .name = "jxl-bench",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("bench/jxl.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "zigimg", .module = zigimg_module }},
+        }),
+        .use_llvm = true,
+    });
+    b.installArtifact(bench);
+    const run_bench = b.addRunArtifact(bench);
+    run_bench.has_side_effects = true;
+    if (b.option([]const u8, "threads", "Decoding threads for the benchmark (default 1)")) |threads| run_bench.addArgs(&.{ "--threads", threads });
+    if (b.option([]const u8, "reps", "Repetitions per file for the benchmark (default 5)")) |reps| run_bench.addArgs(&.{ "--reps", reps });
+    if (b.option([]const u8, "files", "Comma-separated JPEG XL files for the benchmark")) |files| {
+        var it = std.mem.splitScalar(u8, files, ',');
+        while (it.next()) |file| run_bench.addArg(file);
+    }
+    const bench_step = b.step("bench", "Time JPEG XL decoding of the given files");
+    bench_step.dependOn(&run_bench.step);
 }

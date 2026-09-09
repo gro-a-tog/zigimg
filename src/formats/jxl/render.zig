@@ -306,14 +306,12 @@ fn applyRestorationFilters(allocator: std.mem.Allocator, frame_header: *const fr
         @memcpy(copy.data, planes.items[0].data);
         try planes.append(allocator, copy);
     }
-    var scratch: [3]FloatPlane = @splat(FloatPlane.empty);
-    defer for (&scratch) |*p| p.deinit(allocator);
-    for (&scratch) |*p| p.* = try FloatPlane.init(allocator, planes.items[0].width, planes.items[0].height);
-
     if (filter.gab.enabled) {
-        for (planes.items[0..3], &scratch, filter.gab.weights) |*p, *s, weights| {
-            filters.gaborish(p.view(), s.view(), weights);
-            std.mem.swap(FloatPlane, p, s);
+        var scratch = try FloatPlane.init(allocator, planes.items[0].width, planes.items[0].height);
+        defer scratch.deinit(allocator);
+        for (planes.items[0..3], filter.gab.weights) |*p, weights| {
+            try filters.gaborish(allocator, p.view(), scratch.view(), weights);
+            std.mem.swap(FloatPlane, p, &scratch);
         }
     }
     if (filter.epf.enabled()) {
@@ -323,7 +321,7 @@ fn applyRestorationFilters(allocator: std.mem.Allocator, frame_header: *const fr
             .group_dim = frame_header.groupDim(),
             .default_sigma = filter.epf.sigma_for_modular,
         };
-        try filters.edgePreserving(allocator, .{ &planes.items[0], &planes.items[1], &planes.items[2] }, .{ &scratch[0], &scratch[1], &scratch[2] }, sigmas, &filter.epf);
+        try filters.edgePreserving(allocator, .{ &planes.items[0], &planes.items[1], &planes.items[2] }, sigmas, &filter.epf);
     }
     while (planes.items.len > original_channels) {
         var p = planes.pop().?;

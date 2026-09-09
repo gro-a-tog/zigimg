@@ -992,7 +992,20 @@ pub fn decodeVarDct(self: *const Frame, allocator: std.mem.Allocator, image: *co
         section_reader = BitReader.init(self.section(.hf_global));
         br = &section_reader;
     }
-    var hf_global = try vardct.HfGlobal.read(allocator, br, metadata.bit_depth.bitsPerSample(), num_lf_groups, num_groups, num_passes, &lf_global.hf_block_ctx, global_tree);
+    // Only the dequantisation matrices of the transforms in use are built.
+    var used_transforms: [17]bool = @splat(false);
+    for (lf_groups) |*group| {
+        const hf_meta = &group.hf_meta.?;
+        for (0..hf_meta.block_height) |by| {
+            for (0..hf_meta.block_width) |bx| {
+                switch (hf_meta.block(bx, by)) {
+                    .data => |d| used_transforms[d.dct_select.matrixIndex()] = true,
+                    else => {},
+                }
+            }
+        }
+    }
+    var hf_global = try vardct.HfGlobal.read(allocator, br, metadata.bit_depth.bitsPerSample(), num_lf_groups, num_groups, num_passes, &lf_global.hf_block_ctx, global_tree, used_transforms);
     defer hf_global.deinit(allocator);
 
     // Pass groups: HF coefficients, then the Modular part of the extra channels.
@@ -1048,7 +1061,8 @@ pub fn decodeVarDct(self: *const Frame, allocator: std.mem.Allocator, image: *co
     }
 
     // Dequantise, chroma-from-luma and inverse transforms, per group.
-    const scratch = try allocator.alloc(f32, 512);
+    // Scratch for the transforms of the largest (256x256) varblocks.
+    const scratch = try allocator.alloc(f32, 256 * 256);
     defer allocator.free(scratch);
     for (0..num_groups) |group_idx| {
         const group_x = group_idx % groups_per_row;
