@@ -7,6 +7,7 @@
 
 const std = @import("std");
 const grid = @import("grid.zig");
+const simd = @import("simd.zig");
 
 pub const Grid = grid.View(f32);
 
@@ -214,38 +215,6 @@ fn columnPass(comptime n: usize, comptime lanes: usize, ptr: [*]f32, row_stride:
     }
 }
 
-/// The lanes of the two rows a transpose level pairs: `lower` takes the
-/// even blocks of `h` lanes of `a` and the even blocks of `b` beside them,
-/// the other row the odd blocks.
-fn transposeMask(comptime n: usize, comptime h: usize, comptime lower: bool) @Vector(n, i32) {
-    @setEvalBranchQuota(10_000);
-    var mask: [n]i32 = undefined;
-    const shift: i32 = @intCast(h);
-    for (&mask, 0..) |*m, j| {
-        const lane: i32 = @intCast(j);
-        // Even blocks come from `a`, odd blocks from `b` (complemented indices).
-        m.* = if ((j / h) % 2 == 0) (if (lower) lane else lane + shift) else ~(if (lower) lane - shift else lane);
-    }
-    return mask;
-}
-
-/// Transposes `n` rows of `n` lanes in place by swapping the off-diagonal
-/// blocks of every level, from halves down to single lanes.
-inline fn transposeLanes(comptime n: usize, rows: *[n]@Vector(n, f32)) void {
-    comptime var h = n / 2;
-    inline while (h >= 1) : (h /= 2) {
-        comptime var i = 0;
-        inline while (i < n) : (i += 2 * h) {
-            inline for (0..h) |k| {
-                const a = rows[i + k];
-                const b = rows[i + k + h];
-                rows[i + k] = @shuffle(f32, a, b, transposeMask(n, h, true));
-                rows[i + k + h] = @shuffle(f32, a, b, transposeMask(n, h, false));
-            }
-        }
-    }
-}
-
 /// Writes the transpose of the `height` x `width` block at `src` to `dst`,
 /// with rows `src_stride` and `dst_stride` apart, in square tiles of lanes.
 fn transposeBlock(comptime width: usize, comptime height: usize, src: [*]const f32, src_stride: usize, dst: [*]f32, dst_stride: usize) void {
@@ -262,7 +231,7 @@ fn transposeBlock(comptime width: usize, comptime height: usize, src: [*]const f
         while (x < width) : (x += tile) {
             var rows: [tile]@Vector(tile, f32) = undefined;
             inline for (0..tile) |r| rows[r] = src[(y + r) * src_stride + x ..][0..tile].*;
-            transposeLanes(tile, &rows);
+            simd.transpose(f32, tile, &rows);
             inline for (0..tile) |r| dst[(x + r) * dst_stride + y ..][0..tile].* = rows[r];
         }
     }
@@ -618,20 +587,7 @@ test "1D DCT matches the definition" {
     }
 }
 
-test "lane transposes" {
-    inline for (.{ 2, 4, 8, 16 }) |n| {
-        var rows: [n]@Vector(n, f32) = undefined;
-        for (&rows, 0..) |*row, y| {
-            var values: [n]f32 = undefined;
-            for (&values, 0..) |*v, x| v.* = @floatFromInt(y * n + x);
-            row.* = values;
-        }
-        transposeLanes(n, &rows);
-        for (rows, 0..) |row, y| {
-            const values: [n]f32 = row;
-            for (values, 0..) |v, x| try std.testing.expectEqual(@as(f32, @floatFromInt(x * n + y)), v);
-        }
-    }
+test "block transposes" {
     var src: [3 * 8 * 4]f32 = undefined;
     for (&src, 0..) |*v, i| v.* = @floatFromInt(i);
     var dst: [3 * 8 * 4]f32 = undefined;

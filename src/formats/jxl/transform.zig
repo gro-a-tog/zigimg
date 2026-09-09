@@ -9,6 +9,7 @@ const grid = @import("grid.zig");
 const modular = @import("modular.zig");
 const predictor = @import("predictor.zig");
 const parallel = @import("parallel.zig");
+const simd = @import("simd.zig");
 
 const BitReader = bit_reader.BitReader;
 const U32 = bit_reader.U32;
@@ -342,33 +343,108 @@ const rows_per_task = 32;
 /// copied so that the reconstruction can overwrite the averages in place.
 const columns_per_task = 64;
 
+const lanes = std.simd.suggestVectorLength(i32) orelse 4;
+
+/// The smooth tendency of `a`, `b` and `c` (H.6.4.4), branch-free so that
+/// it runs on vectors.
+fn tendencyLanes(comptime n: usize, a: @Vector(n, i32), b: @Vector(n, i32), c: @Vector(n, i32)) @Vector(n, i32) {
+    const V = @Vector(n, i32);
+    const one: V = @splat(1);
+    const two: V = @splat(2);
+    const ab = two *% (a -% b);
+    const bc = two *% (b -% c);
+    const base = @as(V, @splat(4)) *% a -% @as(V, @splat(3)) *% c -% b;
+    const twelve: V = @splat(12);
+    // Not increasing: a >= b >= c.
+    var down = @divTrunc(base +% @as(V, @splat(6)), twelve);
+    down = @select(i32, down -% (down & one) > ab, ab +% one, down);
+    down = @select(i32, down +% (down & one) > bc, bc, down);
+    // Not decreasing: a <= b <= c.
+    var up = @divTrunc(base -% @as(V, @splat(6)), twelve);
+    up = @select(i32, up +% (up & one) < ab, ab -% one, up);
+    up = @select(i32, up -% (up & one) < bc, bc, up);
+    const no: @Vector(n, bool) = @splat(false);
+    const not_increasing = @select(bool, a >= b, b >= c, no);
+    const not_decreasing = @select(bool, a <= b, b <= c, no);
+    return @select(i32, not_increasing, down, @select(i32, not_decreasing, up, @as(V, @splat(0))));
+}
+
+fn tendency(a: i32, b: i32, c: i32) i32 {
+    return tendencyLanes(1, .{a}, .{b}, .{c})[0];
+}
+
+/// Reconstructs a pair of samples from their average, the average after
+/// them, the residual and the second sample of the pair before them.
+inline fn unsqueezeLanes(comptime n: usize, before: @Vector(n, i32), avg: @Vector(n, i32), next_avg: @Vector(n, i32), residu: @Vector(n, i32)) [2]@Vector(n, i32) {
+    const diff = residu +% tendencyLanes(n, before, avg, next_avg);
+    const first = avg +% @divTrunc(diff, @as(@Vector(n, i32), @splat(2)));
+    return .{ first, first -% diff };
+}
+
 const HorizontalTask = struct {
     merged: Grid,
     allocator: std.mem.Allocator,
 
     fn run(t: HorizontalTask, start: usize, end: usize) Error!void {
         const width = t.merged.width;
-        const scratch = try t.allocator.alloc(i32, width);
-        defer t.allocator.free(scratch);
         const avg_width = (width + 1) / 2;
-        for (start..end) |y| {
-            const out = t.merged.row(y);
-            @memcpy(scratch, out);
-            const avg_row = scratch[0..avg_width];
-            const residu_row = scratch[avg_width..];
-            var avg = avg_row[0];
-            var left = avg;
-            for (residu_row, 0..) |residu, x| {
-                const next_avg = if (x + 1 < avg_width) avg_row[x + 1] else avg;
-                const diff = residu +% tendency(left, avg, next_avg);
-                const first = avg +% @divTrunc(diff, 2);
-                const second = first -% diff;
-                out[2 * x] = first;
-                out[2 * x + 1] = second;
-                avg = next_avg;
-                left = second;
+        const residu_width = width - avg_width;
+        // Copies of the rows, since the outputs overwrite the averages.
+        const scratch = try t.allocator.alloc(i32, lanes * width);
+        defer t.allocator.free(scratch);
+        var y = start;
+        while (y < end) {
+            const rows = @min(lanes, end - y);
+            for (0..rows) |i| @memcpy(scratch[i * width ..][0..width], t.merged.row(y + i));
+            // `lanes` rows at a time, transposed so that a vector holds
+            // one column of them.
+            var starts: [lanes]i32 = @splat(0);
+            for (0..rows) |i| starts[i] = scratch[i * width];
+            var before: @Vector(lanes, i32) = starts;
+            var x: usize = 0;
+            if (rows == lanes) {
+                while (x + lanes <= residu_width) : (x += lanes) {
+                    var avg: [lanes]@Vector(lanes, i32) = undefined;
+                    var residu: [lanes]@Vector(lanes, i32) = undefined;
+                    for (0..lanes) |i| {
+                        avg[i] = scratch[i * width + x ..][0..lanes].*;
+                        residu[i] = scratch[i * width + avg_width + x ..][0..lanes].*;
+                    }
+                    simd.transpose(i32, lanes, &avg);
+                    simd.transpose(i32, lanes, &residu);
+                    var afters: [lanes]i32 = undefined;
+                    for (0..lanes) |i| afters[i] = scratch[i * width + @min(x + lanes, avg_width - 1)];
+                    const after: @Vector(lanes, i32) = afters;
+                    var first: [lanes]@Vector(lanes, i32) = undefined;
+                    var second: [lanes]@Vector(lanes, i32) = undefined;
+                    for (0..lanes) |k| {
+                        const next_avg = if (k + 1 < lanes) avg[k + 1] else after;
+                        const pair = unsqueezeLanes(lanes, before, avg[k], next_avg, residu[k]);
+                        first[k] = pair[0];
+                        second[k] = pair[1];
+                        before = pair[1];
+                    }
+                    simd.transpose(i32, lanes, &first);
+                    simd.transpose(i32, lanes, &second);
+                    for (0..lanes) |i| t.merged.row(y + i)[2 * x ..][0 .. 2 * lanes].* = std.simd.interlace(.{ first[i], second[i] });
+                }
             }
-            if (width % 2 == 1) out[width - 1] = avg_row[avg_width - 1];
+            // The remaining columns, and rows too few to fill a vector.
+            const befores: [lanes]i32 = before;
+            for (0..rows) |i| {
+                const row = scratch[i * width ..][0..width];
+                const out = t.merged.row(y + i);
+                var left = befores[i];
+                for (x..residu_width) |rx| {
+                    const next_avg = row[@min(rx + 1, avg_width - 1)];
+                    const pair = unsqueezeLanes(1, .{left}, .{row[rx]}, .{next_avg}, .{row[avg_width + rx]});
+                    out[2 * rx] = pair[0][0];
+                    out[2 * rx + 1] = pair[1][0];
+                    left = pair[1][0];
+                }
+                if (width % 2 == 1) out[width - 1] = row[avg_width - 1];
+            }
+            y += rows;
         }
     }
 };
@@ -391,45 +467,35 @@ const VerticalTask = struct {
         defer t.allocator.free(scratch);
         for (0..height) |y| @memcpy(scratch[y * cols ..][0..cols], t.merged.row(y)[x0..x1]);
         const avg_height = (height + 1) / 2;
-        const state = try t.allocator.alloc([2]i32, cols);
-        defer t.allocator.free(state);
-        for (state, scratch[0..cols]) |*st, avg| st.* = .{ avg, avg };
+        // The second sample of the pair above, per column.
+        const before = try t.allocator.alloc(i32, cols);
+        defer t.allocator.free(before);
+        @memcpy(before, scratch[0..cols]);
         for (0..height - avg_height) |y| {
             const avg_row = scratch[y * cols ..][0..cols];
-            const next_row = if (y + 1 < avg_height) scratch[(y + 1) * cols ..][0..cols] else avg_row;
+            const next_row = scratch[@min(y + 1, avg_height - 1) * cols ..][0..cols];
             const residu_row = scratch[(avg_height + y) * cols ..][0..cols];
             const out_first = t.merged.row(2 * y)[x0..x1];
             const out_second = t.merged.row(2 * y + 1)[x0..x1];
-            for (state, avg_row, next_row, residu_row, out_first, out_second) |*st, avg, next_avg, residu, *first, *second| {
-                const diff = residu +% tendency(st[1], avg, next_avg);
-                first.* = avg +% @divTrunc(diff, 2);
-                second.* = first.* -% diff;
-                st.* = .{ next_avg, second.* };
-            }
+            var x: usize = 0;
+            while (x + lanes <= cols) : (x += lanes) verticalLanes(lanes, before[x..], avg_row[x..], next_row[x..], residu_row[x..], out_first[x..], out_second[x..]);
+            while (x < cols) : (x += 1) verticalLanes(1, before[x..], avg_row[x..], next_row[x..], residu_row[x..], out_first[x..], out_second[x..]);
         }
         if (height % 2 == 1) @memcpy(t.merged.row(height - 1)[x0..x1], scratch[(avg_height - 1) * cols ..][0..cols]);
     }
 };
 
+inline fn verticalLanes(comptime n: usize, before: []i32, avg: []const i32, next_avg: []const i32, residu: []const i32, first: []i32, second: []i32) void {
+    const pair = unsqueezeLanes(n, before[0..n].*, avg[0..n].*, next_avg[0..n].*, residu[0..n].*);
+    first[0..n].* = pair[0];
+    second[0..n].* = pair[1];
+    before[0..n].* = pair[1];
+}
+
 /// Undoes a vertical squeeze in place: the top half of the rows holds the
 /// averages, the bottom half the residuals.
 fn inverseVertical(allocator: std.mem.Allocator, par: parallel.Parallel, merged: Grid) Error!void {
     try par.forStrips(merged.width, columns_per_task, VerticalTask{ .merged = merged, .allocator = allocator }, VerticalTask.run);
-}
-
-fn tendency(a: i32, b: i32, c: i32) i32 {
-    if (a >= b and b >= c) {
-        var x = @divTrunc(4 *% a -% 3 *% c -% b +% 6, 12);
-        if (x -% (x & 1) > 2 *% (a -% b)) x = 2 *% (a -% b) +% 1;
-        if (x +% (x & 1) > 2 *% (b -% c)) x = 2 *% (b -% c);
-        return x;
-    } else if (a <= b and b <= c) {
-        var x = @divTrunc(4 *% a -% 3 *% c -% b -% 6, 12);
-        if (x +% (x & 1) < 2 *% (a -% b)) x = 2 *% (a -% b) -% 1;
-        if (x -% (x & 1) < 2 *% (b -% c)) x = 2 *% (b -% c);
-        return x;
-    }
-    return 0;
 }
 
 pub const Squeeze = struct {

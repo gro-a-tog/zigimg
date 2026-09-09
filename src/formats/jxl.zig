@@ -27,6 +27,7 @@ pub const parallel = @import("jxl/parallel.zig");
 pub const predictor = @import("jxl/predictor.zig");
 pub const quant_tables = @import("jxl/quant_tables.zig");
 pub const render = @import("jxl/render.zig");
+pub const simd = @import("jxl/simd.zig");
 pub const transform = @import("jxl/transform.zig");
 pub const vardct = @import("jxl/vardct.zig");
 pub const headers = @import("jxl/headers.zig");
@@ -590,6 +591,7 @@ test {
     _ = predictor;
     _ = quant_tables;
     _ = render;
+    _ = simd;
     _ = transform;
     _ = vardct;
     _ = headers;
