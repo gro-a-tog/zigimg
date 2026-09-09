@@ -219,3 +219,53 @@ test "JPEG XL: VarDCT with upsampling" {
     try expectLossy("lossy_resampling2_256x256", 256, 256, .rgb24, "rgb", 2);
     try expectLossy("lossy_resampling4_64x48", 64, 48, .rgb24, "rgb", 2);
 }
+
+//------------------------------------------------------------------------------
+// Frame features and multi-frame images
+
+test "JPEG XL: patches" {
+    try expectLossless("lossless_tiles_96x64", 96, 64, .rgb24, "rgb");
+}
+
+test "JPEG XL: splines and noise" {
+    try expectLossy("lossy_dots_64x48", 64, 48, .rgb24, "rgb", 1);
+    try expectLossy("lossy_noise_256x256", 256, 256, .rgb24, "rgb", 1);
+}
+
+test "JPEG XL: progressive frames" {
+    try expectLossy("lossy_progressive_300x200", 300, 200, .rgb24, "rgb", 1);
+    try expectLossy("lossy_progressive_dc_300x200", 300, 200, .rgb24, "rgb", 1);
+}
+
+/// Compares every frame of an animation with the concatenated frame dump.
+fn expectAnimation(comptime name: []const u8, width: usize, height: usize, num_frames: usize, duration: f32, max_levels: u8) !void {
+    var image = try decode(@embedFile("../fixtures/jxl/" ++ name ++ ".jxl"));
+    defer image.deinit(helpers.zigimg_test_allocator);
+    try helpers.expectEq(image.width, width);
+    try helpers.expectEq(image.height, height);
+    try helpers.expectEq(image.animation.frames.items.len, num_frames);
+    try helpers.expectEq(image.animation.loop_count, Image.AnimationLoopInfinite);
+    const expected = @embedFile("../fixtures/jxl/" ++ name ++ ".rgb");
+    const frame_bytes = width * height * 3;
+    try helpers.expectEq(expected.len, frame_bytes * num_frames);
+    for (image.animation.frames.items, 0..) |frame, i| {
+        try helpers.expectApproxEqAbs(frame.duration, duration, 1e-4);
+        try helpers.expectEq(std.meta.activeTag(frame.pixels), .rgb24);
+        const actual = frame.pixels.asConstBytes();
+        try helpers.expectEq(actual.len, frame_bytes);
+        var worst: u8 = 0;
+        for (actual, expected[i * frame_bytes ..][0..frame_bytes]) |a, e| worst = @max(worst, @max(a, e) - @min(a, e));
+        if (worst > max_levels) {
+            std.debug.print("{s}: frame {d} worst difference {d} levels, allowed {d}\n", .{ name, i, worst, max_levels });
+            return error.TestExpectedApproxEq;
+        }
+    }
+    // The first frame is shared with the image pixels.
+    try std.testing.expect(image.pixels.asConstBytes().ptr == image.animation.frames.items[0].pixels.asConstBytes().ptr);
+}
+
+test "JPEG XL: animations" {
+    try expectAnimation("animation_2x2", 2, 2, 4, 0.5, 0);
+    try expectAnimation("animation_64x48", 64, 48, 15, 0.04, 0);
+    try expectAnimation("animation_lossy_64x48", 64, 48, 15, 0.04, 1);
+}

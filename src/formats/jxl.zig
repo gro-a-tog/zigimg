@@ -18,6 +18,7 @@ pub const bit_reader = @import("jxl/bit_reader.zig");
 pub const colour = @import("jxl/colour.zig");
 pub const dct = @import("jxl/dct.zig");
 pub const entropy = @import("jxl/entropy.zig");
+pub const features = @import("jxl/features.zig");
 pub const filters = @import("jxl/filters.zig");
 pub const frame = @import("jxl/frame.zig");
 pub const grid = @import("jxl/grid.zig");
@@ -194,22 +195,20 @@ pub const Container = struct {
 //------------------------------------------------------------------------------
 // Public API
 
-pub const XybOutput = enum {
-    /// Follow the colour encoding signalled in the image header, like djxl.
-    signalled,
-    srgb,
-    linear_srgb,
-};
-
 pub const Options = struct {
     /// When set, groups are decoded concurrently on this I/O implementation.
     io: ?std.Io = null,
     /// Apply the EXIF orientation of the image header.
     apply_orientation: bool = true,
-    /// Colour encoding of the output for XYB-encoded images.
-    xyb_output: XybOutput = .signalled,
+    /// Colour encoding XYB-encoded images are converted to. Null follows the
+    /// image like djxl: its signalled encoding, or linear sRGB (linear gray
+    /// for grayscale images) when the encoding is only given by an ICC
+    /// profile that does not describe a signalled encoding.
+    xyb_output: ?headers.ColorEncoding = null,
     /// Upper bound on concurrent tasks, defaults to the CPU count.
     max_threads: ?usize = null,
+    /// Mix spot colour extra channels into the colour channels, like djxl.
+    render_spot_colours: bool = true,
 };
 
 /// Options used when decoding through the `Image` API.
@@ -226,6 +225,9 @@ pub const Decoder = struct {
     icc_profile: ?[]u8,
     /// Byte offset of the first frame in the codestream.
     frames_offset: usize,
+    /// Colour encoding of the decoded samples; null when it is only known
+    /// through an ICC profile that does not describe a signalled encoding.
+    output_encoding: ?headers.ColorEncoding,
 
     pub fn init(allocator: std.mem.Allocator, data: []const u8, options: Options) Error!Decoder {
         var container = try Container.parse(allocator, data);
@@ -256,6 +258,7 @@ pub const Decoder = struct {
             .header = header,
             .icc_profile = icc_profile,
             .frames_offset = br.bytePosition(),
+            .output_encoding = resolveOutputEncoding(&header.metadata, icc_profile, options),
         };
     }
 
@@ -266,6 +269,28 @@ pub const Decoder = struct {
         self.* = undefined;
     }
 
+    fn resolveOutputEncoding(meta: *const headers.ImageMetadata, icc_profile: ?[]const u8, options: Options) ?headers.ColorEncoding {
+        const signalled: ?headers.ColorEncoding = if (meta.color_encoding.want_icc)
+            icc.profileToEncoding(icc_profile orelse return null)
+        else
+            meta.color_encoding;
+        if (!meta.xyb_encoded) return signalled;
+        if (options.xyb_output) |encoding| return encoding;
+        if (signalled) |encoding| {
+            if (canOutputTo(encoding)) return encoding;
+        }
+        const gray = if (meta.color_encoding.want_icc) icc.profileIsGray(icc_profile.?) else meta.color_encoding.color_space == .gray;
+        return .{ .color_space = if (gray) .gray else .rgb, .transfer_function = .linear };
+    }
+
+    /// Whether XYB samples can be converted to an encoding, as libjxl decides.
+    fn canOutputTo(encoding: headers.ColorEncoding) bool {
+        if (encoding.transfer_function == .unknown) return false;
+        if (encoding.color_space != .rgb and encoding.color_space != .gray) return false;
+        if (encoding.color_space == .gray and encoding.white_point != .d65) return false;
+        return true;
+    }
+
     /// The ICC profile embedded in the codestream, if any.
     pub fn iccProfile(self: *const Decoder) ?[]const u8 {
         return self.icc_profile;
@@ -273,6 +298,14 @@ pub const Decoder = struct {
 
     pub fn metadata(self: *const Decoder) *const headers.ImageMetadata {
         return &self.header.metadata;
+    }
+
+    /// The colour encoding of the decoded samples: the signalled encoding,
+    /// the one described by the ICC profile, or the requested XYB output.
+    /// Null for non-XYB images whose ICC profile does not describe a
+    /// signalled encoding; their samples are passed through untouched.
+    pub fn outputEncoding(self: *const Decoder) ?headers.ColorEncoding {
+        return self.output_encoding;
     }
 
     /// Width of the decoded image, with the orientation applied when enabled.
@@ -299,50 +332,147 @@ pub const Decoder = struct {
         return self.container.xml;
     }
 
+    /// Duration of a frame in seconds.
+    fn frameDuration(self: *const Decoder, ticks: u32) f32 {
+        const animation = self.header.metadata.animation orelse return 0;
+        return @as(f32, @floatFromInt(ticks)) * @as(f32, @floatFromInt(animation.tps_denominator)) / @as(f32, @floatFromInt(animation.tps_numerator));
+    }
+
+    const ReferenceSlots = [4]?render.RenderedFrame;
+
+    fn freeSlots(allocator: std.mem.Allocator, slots: *ReferenceSlots) void {
+        for (slots) |*slot| {
+            if (slot.*) |*f| f.deinit(allocator);
+            slot.* = null;
+        }
+    }
+
+    fn storeSlot(allocator: std.mem.Allocator, slots: *ReferenceSlots, index: usize, rendered: render.RenderedFrame) void {
+        if (slots[index]) |*old| old.deinit(allocator);
+        slots[index] = rendered;
+    }
+
     /// Decodes the image into float channels, one `FrameImage` per displayed
     /// frame, without applying the orientation. Colour channels come first,
     /// then every extra channel of the image header.
     pub fn decodeFrames(self: *Decoder) Error![]render.FrameImage {
         const allocator = self.allocator;
-        const meta = &self.header.metadata;
         var br = bit_reader.BitReader.init(self.container.codestream);
         try br.skipBits(self.frames_offset * 8);
 
-        var current = try frame.Frame.read(allocator, &br, &self.header);
-        defer current.deinit(allocator);
+        var references: ReferenceSlots = @splat(null);
+        defer freeSlots(allocator, &references);
+        var lf_frames: ReferenceSlots = @splat(null);
+        defer freeSlots(allocator, &lf_frames);
+        var frames: std.ArrayList(render.FrameImage) = .empty;
+        errdefer {
+            for (frames.items) |*f| f.deinit(allocator);
+            frames.deinit(allocator);
+        }
+        var visible_frames: usize = 0;
+        var invisible_frames: usize = 0;
+
+        while (true) {
+            var current = try frame.Frame.read(allocator, &br, &self.header);
+            defer current.deinit(allocator);
+            const header = &current.header;
+            if (header.isKeyframe()) {
+                visible_frames += 1;
+                invisible_frames = 0;
+            } else {
+                invisible_frames += 1;
+            }
+
+            var rendered = try self.renderFrame(&current, &references, &lf_frames, visible_frames, invisible_frames);
+            var rendered_owned = true;
+            defer if (rendered_owned) rendered.deinit(allocator);
+
+            if (header.frame_type == .lf) {
+                storeSlot(allocator, &lf_frames, header.lf_level - 1, rendered);
+                rendered_owned = false;
+                continue;
+            }
+            const can_reference = header.canReference();
+            if (can_reference and header.save_before_ct) {
+                storeSlot(allocator, &references, header.save_as_reference, try rendered.clone(allocator));
+            }
+            try render.convertColour(allocator, &self.header, header, &rendered, self.output_encoding);
+
+            // The frame on the image canvas.
+            var canvas: render.RenderedFrame = undefined;
+            if (render.needsBlending(header)) {
+                canvas = try render.composite(allocator, &self.header, header, &rendered, &references);
+            } else {
+                canvas = rendered;
+                rendered_owned = false;
+            }
+            var canvas_owned = true;
+            defer if (canvas_owned) canvas.deinit(allocator);
+
+            const keyframe = header.isKeyframe();
+            if (can_reference and !header.save_before_ct) {
+                storeSlot(allocator, &references, header.save_as_reference, if (keyframe) try canvas.clone(allocator) else canvas);
+                if (!keyframe) canvas_owned = false;
+            }
+            if (keyframe) {
+                if (self.options.render_spot_colours) render.renderSpotColours(&self.header, &canvas);
+                try frames.append(allocator, canvas.toFrameImage(self.frameDuration(header.duration)));
+                canvas_owned = false;
+            }
+            if (header.is_last) break;
+        }
+        if (frames.items.len == 0) return Error.InvalidData;
+        return frames.toOwnedSlice(allocator);
+    }
+
+    /// Decodes the sections of a frame and renders it at its own size.
+    fn renderFrame(self: *Decoder, current: *const frame.Frame, references: *const ReferenceSlots, lf_frames: *const ReferenceSlots, visible_frames: usize, invisible_frames: usize) Error!render.RenderedFrame {
+        const allocator = self.allocator;
+        const meta = &self.header.metadata;
         const header = &current.header;
-
-        // Only single, full-size frames so far.
-        if (!header.is_last or header.frame_type != .regular or header.have_crop) return Image.Error.Unsupported;
-        if (header.width != self.header.size.width or header.height != self.header.size.height) return Image.Error.Unsupported;
-
-        const frames = try allocator.alloc(render.FrameImage, 1);
-        errdefer allocator.free(frames);
         if (header.encoding == .modular) {
-            if (header.do_ycbcr) return Image.Error.Unsupported;
-            var decoded = try frame.decodeModular(&current, allocator, &self.header);
+            var decoded = try frame.decodeModular(current, allocator, &self.header);
             defer decoded.deinit(allocator);
             const channels = decoded.image.image_channels;
             const num_color = header.encoded_color_channels;
             const colour_planes = try render.modularColourToFloat(allocator, &self.header, num_color, channels, meta.xyb_encoded, decoded.lf_dequant);
-            frames[0] = try render.buildFrameImage(allocator, &self.header, header, colour_planes, channels[num_color..], meta.xyb_encoded, .{});
-        } else {
-            var decoded = try frame.decodeVarDct(&current, allocator, &self.header);
-            defer decoded.deinit(allocator);
-            const colour_planes = try allocator.alloc(render.FloatPlane, 3);
-            for (colour_planes, &decoded.planes) |*dst, *src| {
-                dst.* = src.*;
-                src.* = render.FloatPlane.empty;
-            }
-            const sigma_grids = try allocator.alloc(?*const render.FloatPlane, decoded.lf_groups.len);
-            defer allocator.free(sigma_grids);
-            for (sigma_grids, decoded.lf_groups) |*g, *lf_group| g.* = if (lf_group.hf_meta) |*m| &m.epf_sigma else null;
-            frames[0] = try render.buildFrameImage(allocator, &self.header, header, colour_planes, decoded.extra.image.image_channels, meta.xyb_encoded, .{
-                .sigma_grids = sigma_grids,
-                .lf_groups_per_row = header.lfGroupsPerRow(),
+            return render.renderFrame(allocator, &self.header, header, .{
+                .colour_planes = colour_planes,
+                .extra_channels = channels[num_color..],
+                .features = &decoded.features,
+                .references = references,
+                .visible_frames = visible_frames,
+                .invisible_frames = invisible_frames,
             });
         }
-        return frames;
+
+        var lf_views: ?[3]grid.View(f32) = null;
+        if (header.flags.use_lf_frame) {
+            const lf_frame: *const render.RenderedFrame = if (lf_frames[header.lf_level]) |*f| f else return Error.InvalidData;
+            if (lf_frame.num_color != 3 or lf_frame.ct_done) return Error.InvalidData;
+            lf_views = .{ lf_frame.channels[0].view(), lf_frame.channels[1].view(), lf_frame.channels[2].view() };
+        }
+        var decoded = try frame.decodeVarDct(current, allocator, &self.header, lf_views);
+        defer decoded.deinit(allocator);
+        const colour_planes = try allocator.alloc(render.FloatPlane, 3);
+        for (colour_planes, &decoded.planes) |*dst, *src| {
+            dst.* = src.*;
+            src.* = render.FloatPlane.empty;
+        }
+        const sigma_grids = try allocator.alloc(?*const render.FloatPlane, decoded.lf_groups.len);
+        defer allocator.free(sigma_grids);
+        for (sigma_grids, decoded.lf_groups) |*g, *lf_group| g.* = if (lf_group.hf_meta) |*m| &m.epf_sigma else null;
+        const corr = decoded.lf_global.lf_chan_corr;
+        return render.renderFrame(allocator, &self.header, header, .{
+            .colour_planes = colour_planes,
+            .extra_channels = decoded.extra.image.image_channels,
+            .features = &decoded.features,
+            .references = references,
+            .base_correlation = .{ corr.base_correlation_x, corr.base_correlation_b },
+            .visible_frames = visible_frames,
+            .invisible_frames = invisible_frames,
+            .filter_input = .{ .sigma_grids = sigma_grids, .lf_groups_per_row = header.lfGroupsPerRow() },
+        });
     }
 
     pub fn freeFrames(self: *Decoder, frames: []render.FrameImage) void {
@@ -350,11 +480,25 @@ pub const Decoder = struct {
         self.allocator.free(frames);
     }
 
-    /// Decodes every frame of the image into zigimg pixels.
+    /// Decodes every frame of the image into zigimg pixels. Animations get
+    /// one entry per displayed frame, the first one shared with `pixels`.
     pub fn decode(self: *Decoder) Error!Image {
+        const allocator = self.allocator;
         const frames = try self.decodeFrames();
         defer self.freeFrames(frames);
-        return render.frameToImage(self.allocator, &self.header, &frames[0], self.options.apply_orientation);
+
+        var image = try render.frameToImage(allocator, &self.header, &frames[0], self.options.apply_orientation);
+        errdefer image.deinit(allocator);
+        const animation = self.header.metadata.animation orelse return image;
+
+        image.animation.loop_count = if (animation.num_loops == 0) Image.AnimationLoopInfinite else @intCast(@min(animation.num_loops, std.math.maxInt(i32)));
+        try image.animation.frames.append(allocator, .{ .pixels = image.pixels, .duration = frames[0].duration });
+        for (frames[1..]) |*f| {
+            var next = try render.frameToImage(allocator, &self.header, f, self.options.apply_orientation);
+            errdefer next.deinit(allocator);
+            try image.animation.frames.append(allocator, .{ .pixels = next.pixels, .duration = f.duration });
+        }
+        return image;
     }
 };
 

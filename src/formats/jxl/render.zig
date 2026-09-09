@@ -1,17 +1,24 @@
-//! Conversion of decoded frames to zigimg pixels: bit depth scaling,
-//! orientation and pixel format selection.
+//! Rendering of decoded frames: restoration filters, frame features,
+//! upsampling, colour conversion, compositing of frames onto the image
+//! canvas and conversion to zigimg pixels.
 
 const std = @import("std");
 const color = @import("../../color.zig");
 const Image = @import("../../Image.zig");
 const PixelFormat = @import("../../pixel_format.zig").PixelFormat;
+const colour = @import("colour.zig");
+const features = @import("features.zig");
+const filters = @import("filters.zig");
 const frame = @import("frame.zig");
 const grid = @import("grid.zig");
 const headers = @import("headers.zig");
+const vardct = @import("vardct.zig");
 
 pub const Error = Image.ReadError;
 
 const Plane = grid.Plane(i32);
+pub const FloatPlane = grid.Plane(f32);
+const FloatGrid = grid.View(f32);
 
 /// Maps an output position to the position in the decoded frame for an
 /// EXIF orientation, given the decoded (unoriented) size.
@@ -28,24 +35,6 @@ pub fn sourcePosition(orientation: u8, width: usize, height: usize, ox: usize, o
         else => unreachable,
     };
 }
-
-/// Integer samples of one channel scaled to an output type.
-const IntScale = struct {
-    max_value: i32,
-    /// Output maximum: 255 or 65535.
-    out_max: u32,
-
-    fn init(bit_depth: headers.BitDepth, out_max: u32) IntScale {
-        const bits = @min(bit_depth.bitsPerSample(), 31);
-        return .{ .max_value = @intCast((@as(u64, 1) << @intCast(bits)) - 1), .out_max = out_max };
-    }
-
-    inline fn apply(self: IntScale, sample: i32) u32 {
-        const v: u32 = @intCast(std.math.clamp(sample, 0, self.max_value));
-        if (@as(u32, @intCast(self.max_value)) == self.out_max) return v;
-        return @intCast((@as(u64, v) * self.out_max * 2 + @as(u64, @intCast(self.max_value))) / (2 * @as(u64, @intCast(self.max_value))));
-    }
-};
 
 /// Converts the bit pattern of a float sample with the given layout to f32.
 fn floatSample(bit_depth: headers.BitDepth, sample: i32) f32 {
@@ -72,74 +61,6 @@ fn floatSample(bit_depth: headers.BitDepth, sample: i32) f32 {
     return @bitCast(out_bits);
 }
 
-/// Builds the image pixels from the integer channels of a Modular frame.
-pub fn modularToImage(
-    allocator: std.mem.Allocator,
-    image_header: *const headers.ImageHeader,
-    frame_header: *const frame.FrameHeader,
-    channels: []const Plane,
-    apply_orientation: bool,
-) Error!Image {
-    const metadata = &image_header.metadata;
-    const num_color = frame_header.encoded_color_channels;
-    const alpha_index = metadata.alphaChannel();
-    const alpha_plane: ?*const Plane = if (alpha_index) |i| &channels[num_color + i] else null;
-    const alpha_depth = if (alpha_index) |i| metadata.extra_channels[i].bit_depth else metadata.bit_depth;
-    const gray = num_color == 1;
-
-    const src_width = channels[0].width;
-    const src_height = channels[0].height;
-    const orientation: u8 = if (apply_orientation) metadata.orientation else 1;
-    const oriented = if (orientation >= 5) [2]usize{ src_height, src_width } else [2]usize{ src_width, src_height };
-    const out_width = oriented[0];
-    const out_height = oriented[1];
-
-    const format: PixelFormat = if (metadata.bit_depth.isFloat())
-        .float32
-    else if (metadata.bit_depth.bitsPerSample() <= 8)
-        (if (gray) (if (alpha_plane != null) PixelFormat.grayscale8Alpha else PixelFormat.grayscale8) else (if (alpha_plane != null) PixelFormat.rgba32 else PixelFormat.rgb24))
-    else
-        (if (gray) (if (alpha_plane != null) PixelFormat.grayscale16Alpha else PixelFormat.grayscale16) else (if (alpha_plane != null) PixelFormat.rgba64 else PixelFormat.rgb48));
-
-    var pixels = try color.PixelStorage.init(allocator, format, out_width * out_height);
-    errdefer pixels.deinit(allocator);
-
-    const scale8 = IntScale.init(metadata.bit_depth, 255);
-    const scale16 = IntScale.init(metadata.bit_depth, 65535);
-    const alpha8 = IntScale.init(alpha_depth, 255);
-    const alpha16 = IntScale.init(alpha_depth, 65535);
-
-    for (0..out_height) |oy| {
-        for (0..out_width) |ox| {
-            const pos = sourcePosition(orientation, src_width, src_height, ox, oy);
-            const sx = pos[0];
-            const sy = pos[1];
-            const i = oy * out_width + ox;
-            const r = channels[0].row(sy)[sx];
-            const g = if (gray) r else channels[1].row(sy)[sx];
-            const b = if (gray) r else channels[2].row(sy)[sx];
-            const a: ?i32 = if (alpha_plane) |p| p.row(sy)[sx] else null;
-            switch (pixels) {
-                .grayscale8 => |out| out[i] = .{ .value = @intCast(scale8.apply(r)) },
-                .grayscale8Alpha => |out| out[i] = .{ .value = @intCast(scale8.apply(r)), .alpha = @intCast(alpha8.apply(a.?)) },
-                .rgb24 => |out| out[i] = .{ .r = @intCast(scale8.apply(r)), .g = @intCast(scale8.apply(g)), .b = @intCast(scale8.apply(b)) },
-                .rgba32 => |out| out[i] = .{ .r = @intCast(scale8.apply(r)), .g = @intCast(scale8.apply(g)), .b = @intCast(scale8.apply(b)), .a = @intCast(alpha8.apply(a.?)) },
-                .grayscale16 => |out| out[i] = .{ .value = @intCast(scale16.apply(r)) },
-                .grayscale16Alpha => |out| out[i] = .{ .value = @intCast(scale16.apply(r)), .alpha = @intCast(alpha16.apply(a.?)) },
-                .rgb48 => |out| out[i] = .{ .r = @intCast(scale16.apply(r)), .g = @intCast(scale16.apply(g)), .b = @intCast(scale16.apply(b)) },
-                .rgba64 => |out| out[i] = .{ .r = @intCast(scale16.apply(r)), .g = @intCast(scale16.apply(g)), .b = @intCast(scale16.apply(b)), .a = @intCast(alpha16.apply(a.?)) },
-                .float32 => |out| {
-                    const alpha: f32 = if (a) |av| (if (alpha_depth.isFloat()) floatSample(alpha_depth, av) else @as(f32, @floatFromInt(alpha16.apply(av))) / 65535.0) else 1.0;
-                    out[i] = .{ .r = floatSample(metadata.bit_depth, r), .g = floatSample(metadata.bit_depth, g), .b = floatSample(metadata.bit_depth, b), .a = alpha };
-                },
-                else => unreachable,
-            }
-        }
-    }
-
-    return Image{ .width = out_width, .height = out_height, .pixels = pixels };
-}
-
 test "orientation mapping" {
     // 3x2 source, orientation 6 (rotate 90 degrees clockwise) gives a 2x3 output.
     try std.testing.expectEqual([2]usize{ 0, 1 }, sourcePosition(6, 3, 2, 0, 0));
@@ -147,20 +68,53 @@ test "orientation mapping" {
     try std.testing.expectEqual([2]usize{ 2, 1 }, sourcePosition(3, 3, 2, 0, 0));
 }
 
-test "integer sample scaling" {
-    const s4 = IntScale.init(.{ .integer = 4 }, 255);
-    try std.testing.expectEqual(@as(u32, 255), s4.apply(15));
-    try std.testing.expectEqual(@as(u32, 17), s4.apply(1));
-    try std.testing.expectEqual(@as(u32, 0), s4.apply(-3));
-    const s12 = IntScale.init(.{ .integer = 12 }, 65535);
-    try std.testing.expectEqual(@as(u32, 65535), s12.apply(4095));
-    try std.testing.expectEqual(@as(u32, 16), s12.apply(1));
-}
-
 //------------------------------------------------------------------------------
 // Float frames
 
-pub const FloatPlane = grid.Plane(f32);
+/// A rendered frame: every channel as floats at the frame's full size, the
+/// colour channels first. Colour samples stay XYB, YCbCr or the image's own
+/// encoding until `convertColour` has run.
+pub const RenderedFrame = struct {
+    /// Position of the frame on the image canvas.
+    x0: i32 = 0,
+    y0: i32 = 0,
+    width: usize,
+    height: usize,
+    num_color: usize,
+    channels: []FloatPlane,
+    /// Whether the colour channels are in the output colour encoding.
+    ct_done: bool = false,
+
+    pub fn deinit(self: *RenderedFrame, allocator: std.mem.Allocator) void {
+        for (self.channels) |*p| p.deinit(allocator);
+        allocator.free(self.channels);
+        self.* = undefined;
+    }
+
+    pub fn clone(self: *const RenderedFrame, allocator: std.mem.Allocator) Error!RenderedFrame {
+        const channels = try allocator.alloc(FloatPlane, self.channels.len);
+        var built: usize = 0;
+        errdefer {
+            for (channels[0..built]) |*p| p.deinit(allocator);
+            allocator.free(channels);
+        }
+        for (channels, self.channels) |*dst, *src| {
+            dst.* = try FloatPlane.init(allocator, src.width, src.height);
+            @memcpy(dst.data, src.data);
+            built += 1;
+        }
+        var copy = self.*;
+        copy.channels = channels;
+        return copy;
+    }
+
+    /// Moves the channels into a `FrameImage`.
+    pub fn toFrameImage(self: *RenderedFrame, duration: f32) FrameImage {
+        const image = FrameImage{ .width = self.width, .height = self.height, .num_color = self.num_color, .channels = self.channels, .duration = duration };
+        self.* = undefined;
+        return image;
+    }
+};
 
 /// A decoded frame as float channels: the colour channels first, then every
 /// extra channel, all at the frame's full resolution. Integer samples are
@@ -180,36 +134,18 @@ pub const FrameImage = struct {
     }
 };
 
-/// Converts the integer channels of a Modular frame to float channels.
-pub fn modularToFloat(
-    allocator: std.mem.Allocator,
-    image_header: *const headers.ImageHeader,
-    frame_header: *const frame.FrameHeader,
-    channels: []const Plane,
-) Error!FrameImage {
-    const metadata = &image_header.metadata;
-    const num_color = frame_header.encoded_color_channels;
-    if (channels.len != num_color + metadata.extra_channels.len) return Error.InvalidData;
-
-    const out = try allocator.alloc(FloatPlane, channels.len);
-    var built: usize = 0;
-    errdefer {
-        for (out[0..built]) |*p| p.deinit(allocator);
-        allocator.free(out);
+/// Converts an integer channel to floats in the nominal 0..1 range.
+fn channelToFloat(allocator: std.mem.Allocator, src: *const Plane, depth: headers.BitDepth) Error!FloatPlane {
+    var dst = try FloatPlane.init(allocator, src.width, src.height);
+    errdefer dst.deinit(allocator);
+    if (depth.isFloat()) {
+        for (dst.data, src.data) |*d, v| d.* = floatSample(depth, v);
+    } else {
+        const max_value: f32 = @floatFromInt((@as(u64, 1) << @intCast(@min(depth.bitsPerSample(), 31))) - 1);
+        const scale = 1.0 / max_value;
+        for (dst.data, src.data) |*d, v| d.* = @as(f32, @floatFromInt(v)) * scale;
     }
-    for (out, channels, 0..) |*dst, *src, i| {
-        const depth = if (i < num_color) metadata.bit_depth else metadata.extra_channels[i - num_color].bit_depth;
-        dst.* = try FloatPlane.init(allocator, src.width, src.height);
-        built += 1;
-        if (depth.isFloat()) {
-            for (dst.data, src.data) |*d, s| d.* = floatSample(depth, s);
-        } else {
-            const max_value: f32 = @floatFromInt((@as(u64, 1) << @intCast(@min(depth.bitsPerSample(), 31))) - 1);
-            const scale = 1.0 / max_value;
-            for (dst.data, src.data) |*d, s| d.* = @as(f32, @floatFromInt(s)) * scale;
-        }
-    }
-    return .{ .width = channels[0].width, .height = channels[0].height, .num_color = num_color, .channels = out };
+    return dst;
 }
 
 inline fn toU8(v: f32) u8 {
@@ -284,17 +220,30 @@ pub fn frameToImage(
 }
 
 //------------------------------------------------------------------------------
-// Colour conversion of decoded frames
-
-const colour = @import("colour.zig");
-const filters = @import("filters.zig");
-const vardct = @import("vardct.zig");
+// Frame rendering
 
 /// What the restoration filters need from the decoded frame.
 pub const FilterInput = struct {
     /// EPF sigma grids per LF group (VarDCT frames), else empty.
     sigma_grids: []const ?*const FloatPlane = &.{},
     lf_groups_per_row: usize = 1,
+};
+
+/// The decoded samples of a frame and the state its features need.
+pub const RenderInput = struct {
+    /// Colour planes at the colour sample size; the renderer takes ownership.
+    colour_planes: []FloatPlane,
+    extra_channels: []const Plane,
+    features: *const frame.FrameFeatures,
+    /// The reference frames patches are copied from.
+    references: *const [4]?RenderedFrame,
+    /// LF chroma correlation base factors (X, B) of VarDCT frames.
+    base_correlation: [2]f32 = .{ 0.0, 1.0 },
+    /// Frame counts seeding the noise generator: displayed frames so far
+    /// and undisplayed frames since the last displayed one.
+    visible_frames: usize = 0,
+    invisible_frames: usize = 0,
+    filter_input: FilterInput = .{},
 };
 
 /// Upsamples a chroma-subsampled channel to the full colour sample size
@@ -382,42 +331,47 @@ fn applyRestorationFilters(allocator: std.mem.Allocator, frame_header: *const fr
     }
 }
 
-/// Assembles a frame from decoded colour planes and the integer extra
-/// channels, converting XYB or YCbCr colour to the image's colour encoding.
-/// Takes ownership of `colour_planes`.
-pub fn buildFrameImage(
-    allocator: std.mem.Allocator,
-    image_header: *const headers.ImageHeader,
-    frame_header: *const frame.FrameHeader,
-    colour_planes: []FloatPlane,
-    extra_channels: []const Plane,
-    xyb: bool,
-    filter_input: FilterInput,
-) Error!FrameImage {
+/// Upsamples a plane by 2^shift in place and crops it to `width` x `height`.
+fn upsampleTo(allocator: std.mem.Allocator, plane: *FloatPlane, shift: u32, width: usize, height: usize, metadata: *const headers.ImageMetadata) Error!void {
+    var up = try filters.upsampleByFactor(allocator, plane.view(), shift, metadata);
+    defer up.deinit(allocator);
+    if (up.width < width or up.height < height) return Error.InvalidData;
+    var cropped = try FloatPlane.init(allocator, width, height);
+    for (0..height) |y| @memcpy(cropped.row(y), up.row(y)[0..width]);
+    plane.deinit(allocator);
+    plane.* = cropped;
+}
+
+/// Renders a decoded frame: chroma upsampling, restoration filters, patches,
+/// splines, upsampling to the frame size and noise. The colour channels are
+/// left in their coded colour space.
+pub fn renderFrame(allocator: std.mem.Allocator, image_header: *const headers.ImageHeader, frame_header: *const frame.FrameHeader, input: RenderInput) Error!RenderedFrame {
     const metadata = &image_header.metadata;
     const width: usize = frame_header.colorSampleWidth();
     const height: usize = frame_header.colorSampleHeight();
+    const full_width: usize = frame_header.sampleWidth(1);
+    const full_height: usize = frame_header.sampleHeight(1);
     var planes: std.ArrayList(FloatPlane) = .empty;
     errdefer {
         for (planes.items) |*p| p.deinit(allocator);
         planes.deinit(allocator);
     }
-    planes.appendSlice(allocator, colour_planes) catch |err| {
-        for (colour_planes) |*p| p.deinit(allocator);
-        allocator.free(colour_planes);
+    planes.appendSlice(allocator, input.colour_planes) catch |err| {
+        for (input.colour_planes) |*p| p.deinit(allocator);
+        allocator.free(input.colour_planes);
         return err;
     };
-    allocator.free(colour_planes);
+    allocator.free(input.colour_planes);
 
     // Bring every colour plane to the frame's colour sample size.
     for (planes.items, 0..) |*p, c| {
         const shift = vardct.ChannelShift.fromJpegUpsampling(frame_header.jpeg_upsampling, c);
         if (frame_header.do_ycbcr and (shift.hshift != 0 or shift.vshift != 0)) {
-            var up = try upsampleJpegChannel(allocator, p, shift, width, height);
+            const up = try upsampleJpegChannel(allocator, p, shift, width, height);
             p.deinit(allocator);
             p.* = up;
-            _ = &up;
         } else if (p.width != width or p.height != height) {
+            if (p.width < width or p.height < height) return Error.InvalidData;
             var cropped = try FloatPlane.init(allocator, width, height);
             for (0..height) |y| @memcpy(cropped.row(y), p.row(y)[0..width]);
             p.deinit(allocator);
@@ -425,63 +379,374 @@ pub fn buildFrameImage(
         }
     }
 
-    try applyRestorationFilters(allocator, frame_header, &planes, filter_input);
+    try applyRestorationFilters(allocator, frame_header, &planes, input.filter_input);
+    const num_color = planes.items.len;
 
-    // Upsampling of the colour channels to the frame size.
-    const color_shift = @ctz(frame_header.upsampling);
-    if (color_shift > 0) {
-        const full_width: usize = frame_header.width;
-        const full_height: usize = frame_header.height;
-        for (planes.items) |*p| {
-            var up = try filters.upsampleByFactor(allocator, p.view(), color_shift, metadata);
-            defer up.deinit(allocator);
-            var cropped = try FloatPlane.init(allocator, full_width, full_height);
-            for (0..full_height) |y| @memcpy(cropped.row(y), up.row(y)[0..full_width]);
-            p.deinit(allocator);
-            p.* = cropped;
-        }
-    }
-
-    var num_color: usize = planes.items.len;
-    if (frame_header.do_ycbcr) {
-        colour.ycbcrToRgb(planes.items[0].data, planes.items[1].data, planes.items[2].data);
-        if (metadata.isGrayscale()) num_color = 1;
-    } else if (xyb) {
-        colour.xybToLinearSrgb(planes.items[0].data, planes.items[1].data, planes.items[2].data, &metadata.opsin_inverse_matrix, metadata.tone_mapping.intensity_target);
-        num_color = try colour.linearSrgbToEncoding(planes.items[0].data, planes.items[1].data, planes.items[2].data, metadata.color_encoding, metadata.tone_mapping);
-    }
-    while (planes.items.len > num_color) {
-        var p = planes.pop().?;
-        p.deinit(allocator);
-    }
-
-    const full_width: usize = frame_header.width;
-    const full_height: usize = frame_header.height;
-    for (extra_channels, metadata.extra_channels, frame_header.ec_upsampling) |*src, info, ec_upsampling| {
-        var dst = try FloatPlane.init(allocator, src.width, src.height);
-        errdefer dst.deinit(allocator);
-        const depth = info.bit_depth;
-        if (depth.isFloat()) {
-            for (dst.data, src.data) |*d, s| d.* = floatSample(depth, s);
-        } else {
-            const max_value: f32 = @floatFromInt((@as(u64, 1) << @intCast(@min(depth.bitsPerSample(), 31))) - 1);
-            const scale = 1.0 / max_value;
-            for (dst.data, src.data) |*d, s| d.* = @as(f32, @floatFromInt(s)) * scale;
-        }
-        // Extra channels carry their own upsampling on top of the dim_shift.
-        const ec_shift = @ctz(ec_upsampling) + info.dim_shift;
-        if (ec_shift > 0) {
-            var up = try filters.upsampleByFactor(allocator, dst.view(), ec_shift, metadata);
-            defer up.deinit(allocator);
-            var cropped = try FloatPlane.init(allocator, full_width, full_height);
-            for (0..full_height) |y| @memcpy(cropped.row(y), up.row(y)[0..full_width]);
+    // The extra channels as floats, each at its coded size.
+    for (input.extra_channels, metadata.extra_channels) |*src, info| {
+        var dst = try channelToFloat(allocator, src, info.bit_depth);
+        planes.append(allocator, dst) catch |err| {
             dst.deinit(allocator);
-            dst = cropped;
-        }
-        try planes.append(allocator, dst);
+            return err;
+        };
     }
 
-    return .{ .width = full_width, .height = full_height, .num_color = num_color, .channels = try planes.toOwnedSlice(allocator) };
+    const color_shift = @ctz(frame_header.upsampling);
+    if (input.features.patches) |*patches| {
+        // Extra channels are upsampled before the patches unless every
+        // channel shares the colour upsampling factor.
+        var late_ec_upsample = frame_header.upsampling != 1;
+        for (frame_header.ec_upsampling, metadata.extra_channels) |ec_upsampling, info| {
+            if (@ctz(ec_upsampling) + info.dim_shift != color_shift) late_ec_upsample = false;
+        }
+        if (!late_ec_upsample) {
+            for (planes.items[num_color..], frame_header.ec_upsampling, metadata.extra_channels) |*p, ec_upsampling, info| {
+                const shift = @ctz(ec_upsampling) + info.dim_shift;
+                if (shift > 0) try upsampleTo(allocator, p, shift, full_width, full_height, metadata);
+            }
+        }
+        try applyPatches(image_header, planes.items, num_color, input.references, patches);
+    }
+    if (input.features.splines) |*splines| {
+        if (num_color == 3) try features.renderSplines(allocator, .{ &planes.items[0], &planes.items[1], &planes.items[2] }, splines, input.base_correlation);
+    }
+
+    // Upsampling to the frame size.
+    if (color_shift > 0) {
+        for (planes.items[0..num_color]) |*p| try upsampleTo(allocator, p, color_shift, full_width, full_height, metadata);
+    }
+    for (planes.items[num_color..], frame_header.ec_upsampling, metadata.extra_channels) |*p, ec_upsampling, info| {
+        if (p.width == full_width and p.height == full_height) continue;
+        const shift = @ctz(ec_upsampling) + info.dim_shift;
+        if (shift == 0) return Error.InvalidData;
+        try upsampleTo(allocator, p, shift, full_width, full_height, metadata);
+    }
+
+    if (input.features.noise) |*noise| {
+        if (num_color == 3) try features.renderNoise(allocator, .{ &planes.items[0], &planes.items[1], &planes.items[2] }, noise, frame_header.groupDim(), input.visible_frames, input.invisible_frames, input.base_correlation);
+    }
+    for (planes.items) |p| {
+        if (p.width != full_width or p.height != full_height) return Error.InvalidData;
+    }
+
+    return .{
+        .x0 = frame_header.x0,
+        .y0 = frame_header.y0,
+        .width = full_width,
+        .height = full_height,
+        .num_color = num_color,
+        .channels = try planes.toOwnedSlice(allocator),
+    };
+}
+
+/// Converts the colour channels of a rendered frame from XYB or YCbCr to
+/// the output colour encoding. Grayscale output keeps a single channel.
+pub fn convertColour(allocator: std.mem.Allocator, image_header: *const headers.ImageHeader, frame_header: *const frame.FrameHeader, rendered: *RenderedFrame, output: ?headers.ColorEncoding) Error!void {
+    if (rendered.ct_done) return;
+    const metadata = &image_header.metadata;
+    const channels = rendered.channels;
+    var num_color = rendered.num_color;
+    if (frame_header.do_ycbcr) {
+        if (num_color != 3) return Error.InvalidData;
+        colour.ycbcrToRgb(channels[0].data, channels[1].data, channels[2].data);
+        if (metadata.isGrayscale()) num_color = 1;
+    } else if (metadata.xyb_encoded) {
+        if (num_color != 3) return Error.InvalidData;
+        const encoding = output orelse return Error.Unsupported;
+        colour.xybToLinearSrgb(channels[0].data, channels[1].data, channels[2].data, &metadata.opsin_inverse_matrix, metadata.tone_mapping.intensity_target);
+        num_color = try colour.linearSrgbToEncoding(channels[0].data, channels[1].data, channels[2].data, encoding, metadata.tone_mapping);
+    }
+    if (num_color < rendered.num_color) {
+        // Drop the unused colour planes and close the gap before the extra channels.
+        const kept = try allocator.alloc(FloatPlane, channels.len - (rendered.num_color - num_color));
+        @memcpy(kept[0..num_color], channels[0..num_color]);
+        @memcpy(kept[num_color..], channels[rendered.num_color..]);
+        for (channels[num_color..rendered.num_color]) |*p| p.deinit(allocator);
+        allocator.free(channels);
+        rendered.channels = kept;
+        rendered.num_color = num_color;
+    }
+    rendered.ct_done = true;
+}
+
+/// Mixes the spot colour extra channels into the colour channels.
+pub fn renderSpotColours(image_header: *const headers.ImageHeader, rendered: *RenderedFrame) void {
+    if (rendered.num_color != 3) return;
+    for (image_header.metadata.extra_channels, 0..) |info, i| {
+        const spot = switch (info.type) {
+            .spot_color => |s| s,
+            else => continue,
+        };
+        const ec = rendered.channels[3 + i];
+        for (rendered.channels[0..3], [3]f32{ spot.red, spot.green, spot.blue }) |*plane, c| {
+            for (plane.data, ec.data) |*v, s| {
+                const mix = s * spot.solidity;
+                v.* = mix * c + (1.0 - mix) * v.*;
+            }
+        }
+    }
+}
+
+//------------------------------------------------------------------------------
+// Blending
+
+const BlendKind = enum { replace, add, mul, blend, mul_add, mix_alpha, skip };
+
+const BlendOp = struct {
+    kind: BlendKind,
+    clamp: bool = false,
+    /// The new samples act as the base and vice versa (`*_below` patches).
+    swapped: bool = false,
+    premultiplied: bool = false,
+};
+
+fn frameBlendOp(info: frame.BlendingInfo, channel: usize, num_color: usize, premultiplied: bool) BlendOp {
+    const is_alpha = channel == info.alpha_channel + num_color;
+    return switch (info.mode) {
+        .replace => .{ .kind = .replace },
+        .add => .{ .kind = .add },
+        .mul => .{ .kind = .mul, .clamp = info.clamp },
+        .blend => if (is_alpha) .{ .kind = .mix_alpha, .clamp = info.clamp } else .{ .kind = .blend, .clamp = info.clamp, .premultiplied = premultiplied },
+        .mul_add => if (is_alpha) .{ .kind = .skip } else .{ .kind = .mul_add, .clamp = info.clamp, .premultiplied = premultiplied },
+    };
+}
+
+fn patchBlendOp(info: features.PatchBlending, channel: usize, num_color: usize, premultiplied: bool) ?BlendOp {
+    const is_alpha = channel == info.alpha_channel + num_color;
+    return switch (info.mode) {
+        .none => null,
+        .replace => .{ .kind = .replace },
+        .add => .{ .kind = .add },
+        .mul => .{ .kind = .mul, .clamp = info.clamp },
+        .blend_above, .blend_below => |mode| blk: {
+            const swapped = mode == .blend_below;
+            break :blk if (is_alpha) .{ .kind = .mix_alpha, .clamp = info.clamp, .swapped = swapped } else .{ .kind = .blend, .clamp = info.clamp, .swapped = swapped, .premultiplied = premultiplied };
+        },
+        .mul_add_above, .mul_add_below => |mode| blk: {
+            const swapped = mode == .mul_add_below;
+            if (is_alpha) break :blk if (swapped) .{ .kind = .replace } else .{ .kind = .skip };
+            break :blk .{ .kind = .mul_add, .clamp = info.clamp, .swapped = swapped, .premultiplied = premultiplied };
+        },
+    };
+}
+
+/// Blends `new` onto `base` in place. All views have the same size; a
+/// missing base alpha counts as fully transparent.
+fn blendSingle(base: FloatGrid, new: FloatGrid, base_alpha: ?FloatGrid, new_alpha: ?FloatGrid, op: BlendOp) void {
+    const width = base.width;
+    for (0..base.height) |y| {
+        const base_row = base.row(y);
+        const new_row = new.row(y);
+        switch (op.kind) {
+            .replace => @memcpy(base_row, new_row),
+            .add => for (base_row, new_row) |*b, n| {
+                b.* += n;
+            },
+            .mul => for (base_row, new_row) |*b, n| {
+                b.* *= if (op.clamp) std.math.clamp(n, 0.0, 1.0) else n;
+            },
+            .blend => {
+                const alpha = new_alpha orelse {
+                    @memcpy(base_row, new_row);
+                    continue;
+                };
+                const new_alpha_row = alpha.row(y);
+                const base_alpha_row: ?[]const f32 = if (base_alpha) |a| a.row(y) else null;
+                for (0..width) |x| {
+                    var bs = base_row[x];
+                    var ns = new_row[x];
+                    var ba: f32 = if (base_alpha_row) |r| r[x] else 0.0;
+                    var na = new_alpha_row[x];
+                    if (op.swapped) {
+                        std.mem.swap(f32, &bs, &ns);
+                        std.mem.swap(f32, &ba, &na);
+                    }
+                    if (op.clamp) na = std.math.clamp(na, 0.0, 1.0);
+                    if (op.premultiplied) {
+                        base_row[x] = ns + bs * (1.0 - na);
+                    } else {
+                        const mixed = 1.0 - (1.0 - na) * (1.0 - ba);
+                        const recip: f32 = if (mixed > 0.0) 1.0 / mixed else 0.0;
+                        base_row[x] = (na * ns + ba * bs * (1.0 - na)) * recip;
+                    }
+                }
+            },
+            .mul_add => {
+                const alpha = new_alpha orelse {
+                    for (base_row, new_row) |*b, n| b.* += n;
+                    continue;
+                };
+                const new_alpha_row = alpha.row(y);
+                const base_alpha_row: ?[]const f32 = if (base_alpha) |a| a.row(y) else null;
+                for (0..width) |x| {
+                    var bs = base_row[x];
+                    var ns = new_row[x];
+                    var na = new_alpha_row[x];
+                    if (op.swapped) {
+                        std.mem.swap(f32, &bs, &ns);
+                        na = if (base_alpha_row) |r| r[x] else 0.0;
+                    }
+                    if (op.clamp) na = std.math.clamp(na, 0.0, 1.0);
+                    base_row[x] = bs + na * ns;
+                }
+            },
+            .mix_alpha => for (base_row, new_row) |*b, n| {
+                var bs = b.*;
+                var ns = n;
+                if (op.swapped) std.mem.swap(f32, &bs, &ns);
+                if (op.clamp) ns = std.math.clamp(ns, 0.0, 1.0);
+                b.* = bs + ns * (1.0 - bs);
+            },
+            .skip => {},
+        }
+    }
+}
+
+/// A rectangle of `width` x `height` at (`x0`, `y0`) clipped to a canvas.
+const Clip = struct {
+    /// Top-left corner on the canvas.
+    dst: [2]usize,
+    /// Offset of the clipped part within the rectangle.
+    src: [2]usize,
+    size: [2]usize,
+
+    fn init(x0: i64, y0: i64, width: usize, height: usize, canvas_width: usize, canvas_height: usize) ?Clip {
+        const left = @max(x0, 0);
+        const top = @max(y0, 0);
+        const right = @min(x0 + @as(i64, @intCast(width)), @as(i64, @intCast(canvas_width)));
+        const bottom = @min(y0 + @as(i64, @intCast(height)), @as(i64, @intCast(canvas_height)));
+        if (right <= left or bottom <= top) return null;
+        return .{
+            .dst = .{ @intCast(left), @intCast(top) },
+            .src = .{ @intCast(left - x0), @intCast(top - y0) },
+            .size = .{ @intCast(right - left), @intCast(bottom - top) },
+        };
+    }
+};
+
+/// Copies a plane positioned at (`x0`, `y0`) onto a zeroed canvas.
+fn canvasCopy(allocator: std.mem.Allocator, plane: *const FloatPlane, x0: i32, y0: i32, width: usize, height: usize) Error!FloatPlane {
+    var out = try FloatPlane.init(allocator, width, height);
+    if (Clip.init(x0, y0, plane.width, plane.height, width, height)) |clip| {
+        for (0..clip.size[1]) |y| {
+            @memcpy(out.row(clip.dst[1] + y)[clip.dst[0]..][0..clip.size[0]], plane.row(clip.src[1] + y)[clip.src[0]..][0..clip.size[0]]);
+        }
+    }
+    return out;
+}
+
+/// Whether a frame is blended onto a reference rather than replacing the
+/// whole canvas.
+pub fn needsBlending(header: *const frame.FrameHeader) bool {
+    if (!header.frame_type.isNormal()) return false;
+    var replace_all = header.blending_info.mode == .replace;
+    for (header.ec_blending_info) |info| {
+        if (info.mode != .replace) replace_all = false;
+    }
+    return !(replace_all and !header.have_crop);
+}
+
+fn isPremultiplied(metadata: *const headers.ImageMetadata, alpha_idx: usize) bool {
+    return switch (metadata.extra_channels[alpha_idx].type) {
+        .alpha => |a| a.premultiplied,
+        else => false,
+    };
+}
+
+/// Composites a rendered frame onto the image canvas according to its
+/// blending information, starting from the referenced frames.
+pub fn composite(allocator: std.mem.Allocator, image_header: *const headers.ImageHeader, frame_header: *const frame.FrameHeader, new: *const RenderedFrame, references: *const [4]?RenderedFrame) Error!RenderedFrame {
+    const metadata = &image_header.metadata;
+    const width: usize = image_header.size.width;
+    const height: usize = image_header.size.height;
+    const num_color = new.num_color;
+    const num_extra = metadata.extra_channels.len;
+    if (new.channels.len != num_color + num_extra) return Error.InvalidData;
+
+    const out = try allocator.alloc(FloatPlane, new.channels.len);
+    var built: usize = 0;
+    errdefer {
+        for (out[0..built]) |*p| p.deinit(allocator);
+        allocator.free(out);
+    }
+    for (out, 0..) |*dst, idx| {
+        const info = if (idx < num_color) frame_header.blending_info else frame_header.ec_blending_info[idx - num_color];
+        const base: ?*const RenderedFrame = if (references[info.source]) |*r| r else null;
+        if (base) |b| {
+            if (b.channels.len != new.channels.len) return Error.InvalidData;
+        }
+        dst.* = if (base) |b| try canvasCopy(allocator, &b.channels[idx], b.x0, b.y0, width, height) else try FloatPlane.init(allocator, width, height);
+        built += 1;
+
+        const clip = Clip.init(new.x0, new.y0, new.width, new.height, width, height) orelse continue;
+        const target = dst.view().sub(clip.dst[0], clip.dst[1], clip.size[0], clip.size[1]);
+        const source = new.channels[idx].view().sub(clip.src[0], clip.src[1], clip.size[0], clip.size[1]);
+
+        var base_alpha_plane: ?FloatPlane = null;
+        defer if (base_alpha_plane) |*p| p.deinit(allocator);
+        var base_alpha: ?FloatGrid = null;
+        var new_alpha: ?FloatGrid = null;
+        var premultiplied = false;
+        if (num_extra > 0 and info.mode.usesAlpha()) {
+            const alpha_idx: usize = info.alpha_channel;
+            if (alpha_idx >= num_extra) return Error.InvalidData;
+            if (alpha_idx + num_color != idx) {
+                if (base) |b| {
+                    base_alpha_plane = try canvasCopy(allocator, &b.channels[num_color + alpha_idx], b.x0, b.y0, width, height);
+                    base_alpha = base_alpha_plane.?.view().sub(clip.dst[0], clip.dst[1], clip.size[0], clip.size[1]);
+                }
+                new_alpha = new.channels[num_color + alpha_idx].view().sub(clip.src[0], clip.src[1], clip.size[0], clip.size[1]);
+                premultiplied = isPremultiplied(metadata, alpha_idx);
+            }
+        }
+        blendSingle(target, source, base_alpha, new_alpha, frameBlendOp(info, idx, num_color, premultiplied));
+    }
+    return .{ .width = width, .height = height, .num_color = num_color, .channels = out, .ct_done = new.ct_done };
+}
+
+/// Blends the patches of a frame, copied from the reference frames, onto its
+/// channels, which must all have the same size.
+fn applyPatches(image_header: *const headers.ImageHeader, planes: []FloatPlane, num_color: usize, references: *const [4]?RenderedFrame, patches: *const features.Patches) Error!void {
+    const metadata = &image_header.metadata;
+    const num_extra = metadata.extra_channels.len;
+    const width = planes[0].width;
+    const height = planes[0].height;
+    for (planes) |p| {
+        if (p.width != width or p.height != height) return Error.InvalidData;
+    }
+    for (patches.refs) |ref| {
+        const source: *const RenderedFrame = if (references[ref.ref_idx]) |*r| r else return Error.InvalidData;
+        if (source.channels.len != planes.len or source.num_color != num_color) return Error.InvalidData;
+        for (ref.targets) |target| {
+            // Clip the patch to the frame, then to the reference frame.
+            const in_frame = Clip.init(target.x, target.y, ref.width, ref.height, width, height) orelse continue;
+            const in_ref = Clip.init(@as(i64, ref.x0) + @as(i64, @intCast(in_frame.src[0])), @as(i64, ref.y0) + @as(i64, @intCast(in_frame.src[1])), in_frame.size[0], in_frame.size[1], source.width, source.height) orelse continue;
+            const fx = in_frame.dst[0] + in_ref.src[0];
+            const fy = in_frame.dst[1] + in_ref.src[1];
+            const rx = in_ref.dst[0];
+            const ry = in_ref.dst[1];
+            const w = in_ref.size[0];
+            const h = in_ref.size[1];
+
+            for (planes, source.channels, 0..) |*plane, *ref_plane, idx| {
+                const blending = target.blending[if (idx < num_color) 0 else 1 + idx - num_color];
+                var base_alpha: ?FloatGrid = null;
+                var new_alpha: ?FloatGrid = null;
+                var premultiplied = false;
+                if (blending.mode.usesAlpha()) {
+                    const alpha_idx: usize = blending.alpha_channel;
+                    if (alpha_idx >= num_extra) return Error.InvalidData;
+                    if (alpha_idx + num_color != idx) {
+                        base_alpha = planes[num_color + alpha_idx].view().sub(fx, fy, w, h);
+                        new_alpha = source.channels[num_color + alpha_idx].view().sub(rx, ry, w, h);
+                        premultiplied = isPremultiplied(metadata, alpha_idx);
+                    }
+                }
+                const op = patchBlendOp(blending, idx, num_color, premultiplied) orelse continue;
+                blendSingle(plane.view().sub(fx, fy, w, h), ref_plane.view().sub(rx, ry, w, h), base_alpha, new_alpha, op);
+            }
+        }
+    }
 }
 
 /// Converts the integer colour channels of a Modular frame to float planes:

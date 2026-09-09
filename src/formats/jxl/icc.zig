@@ -327,3 +327,201 @@ test "icc shuffle" {
     defer std.testing.allocator.free(out4);
     try std.testing.expectEqualSlices(u8, &[_]u8{ 1, 3, 5, 7, 2, 4, 6, 8 }, out4);
 }
+
+//------------------------------------------------------------------------------
+// Profile interpretation
+
+const headers = @import("headers.zig");
+const colour = @import("colour.zig");
+
+fn nearXy(a: [2]f32, b: [2]f32) bool {
+    return @abs(a[0] - b[0]) < 1e-4 and @abs(a[1] - b[1]) < 1e-4;
+}
+
+fn customXy(xy: [2]f32) headers.CustomXy {
+    return .{ .x = @intFromFloat(@round(xy[0] * 1e6)), .y = @intFromFloat(@round(xy[1] * 1e6)) };
+}
+
+fn readBe32(bytes: []const u8) i32 {
+    return @bitCast(std.mem.readInt(u32, bytes[0..4], .big));
+}
+
+fn s15Fixed16(bytes: []const u8) f32 {
+    return @as(f32, @floatFromInt(readBe32(bytes))) / 65536.0;
+}
+
+/// The codestream gamma field for an ICC gamma (u16.16): the exponent that
+/// encodes linear samples, scaled by 1e7.
+fn gammaField(icc_gamma_fixed: i32) ?headers.TransferFunction {
+    if (icc_gamma_fixed <= 0) return null;
+    if (icc_gamma_fixed == 65536) return .linear;
+    const field: u64 = (10_000_000 * 65536 + @as(u64, @intCast(icc_gamma_fixed)) / 2) / @as(u64, @intCast(icc_gamma_fixed));
+    if (field == 0 or field > 10_000_000) return null;
+    return .{ .gamma = @intCast(field) };
+}
+
+/// The transfer function of an ICC tone curve tag, when it is one the
+/// codestream can signal.
+fn curveTransferFunction(data: []const u8) ?headers.TransferFunction {
+    if (std.mem.eql(u8, data[0..4], "para")) {
+        if (data.len < 12) return null;
+        const curve_type = std.mem.readInt(u16, data[8..10], .big);
+        const num_params = (data.len - 12) / 4;
+        if (curve_type == 0 and num_params >= 1) return gammaField(readBe32(data[12..16]));
+        if (curve_type == 3 and num_params >= 5) {
+            var raw: [5]i32 = undefined;
+            for (&raw, 0..) |*v, k| v.* = readBe32(data[12 + 4 * k ..]);
+            const bt709 = [5]i32{ (65536 * 20 + 4) / 9, (65536 * 1000 + 549) / 1099, (65536 * 99 + 549) / 1099, (65536 * 10 + 22) / 45, (65536 * 81 + 500) / 1000 };
+            const srgb = [5]i32{ (65536 * 24 + 5) / 10, (65536 * 1000 + 527) / 1055, (65536 * 55 + 527) / 1055, (65536 * 100 + 646) / 1292, (65536 * 4045 + 50000) / 100000 };
+            if (std.mem.eql(i32, &raw, &bt709)) return .bt709;
+            if (std.mem.eql(i32, &raw, &srgb)) return .srgb;
+            if (raw[1] == 65536 and raw[2] == 0 and raw[3] == 65536 and raw[4] == 0) return gammaField(raw[0]);
+        }
+        return null;
+    }
+    if (std.mem.eql(u8, data[0..4], "curv")) {
+        if (data.len < 12) return null;
+        const count = std.mem.readInt(u32, data[8..12], .big);
+        if (count == 0) return .linear;
+        // A single u8.8 entry is a gamma; sampled curves are not identified.
+        if (count == 1 and data.len >= 14) return gammaField(@as(i32, std.mem.readInt(u16, data[12..14], .big)) << 8);
+    }
+    return null;
+}
+
+/// Whether an ICC profile describes a grayscale colour space.
+pub fn profileIsGray(profile: []const u8) bool {
+    return profile.len >= 0x14 and std.mem.eql(u8, profile[0x10..0x14], "GRAY");
+}
+
+/// The colour encoding described by an ICC profile, when it is a matrix/TRC
+/// RGB profile or a gray profile whose tone curve is a transfer function the
+/// codestream can signal. Returns null for any other profile.
+pub fn profileToEncoding(profile: []const u8) ?headers.ColorEncoding {
+    if (profile.len < 132) return null;
+    const size = std.mem.readInt(u32, profile[0..4], .big);
+    if (size != profile.len) return null;
+    const gray = profileIsGray(profile);
+    if (!gray and !std.mem.eql(u8, profile[0x10..0x14], "RGB ")) return null;
+    const intent = std.enums.fromInt(headers.RenderingIntent, profile[0x43]) orelse return null;
+    const tag_count = std.mem.readInt(u32, profile[0x80..0x84], .big);
+    if (profile.len < 0x84 + 12 * @as(usize, tag_count)) return null;
+
+    var wtpt = [3]f32{ 0.9642, 1.0, 0.8249 };
+    var chad: colour.Mat3 = .{ 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+    var curves: [4]?headers.TransferFunction = .{ null, null, null, null };
+    var xyzs: [3]?[3]f32 = .{ null, null, null };
+    var cicp: ?[4]u8 = null;
+
+    for (0..tag_count) |i| {
+        const entry = profile[0x84 + 12 * i ..][0..12];
+        const tag = entry[0..4];
+        const offset = std.mem.readInt(u32, entry[4..8], .big);
+        const tag_size = std.mem.readInt(u32, entry[8..12], .big);
+        if (@as(u64, offset) + tag_size > profile.len) return null;
+        const data = profile[offset..][0..tag_size];
+        if (data.len < 4) continue;
+
+        if (tag[1] == 'T' and tag[2] == 'R' and tag[3] == 'C') {
+            const index: usize = switch (tag[0]) {
+                'r' => 0,
+                'g' => 1,
+                'b' => 2,
+                'k' => 3,
+                else => continue,
+            };
+            curves[index] = curveTransferFunction(data);
+        } else if (tag[1] == 'X' and tag[2] == 'Y' and tag[3] == 'Z') {
+            const index: usize = switch (tag[0]) {
+                'r' => 0,
+                'g' => 1,
+                'b' => 2,
+                else => continue,
+            };
+            if (!std.mem.eql(u8, data[0..4], "XYZ ") or data.len < 20) return null;
+            xyzs[index] = .{ s15Fixed16(data[8..12]), s15Fixed16(data[12..16]), s15Fixed16(data[16..20]) };
+        } else if (std.mem.eql(u8, tag, "chad")) {
+            if (!std.mem.eql(u8, data[0..4], "sf32") or data.len < 44) return null;
+            for (&chad, 0..) |*v, k| v.* = s15Fixed16(data[8 + 4 * k ..]);
+        } else if (std.mem.eql(u8, tag, "wtpt")) {
+            if (!std.mem.eql(u8, data[0..4], "XYZ ") or data.len < 20) return null;
+            wtpt = .{ s15Fixed16(data[8..12]), s15Fixed16(data[12..16]), s15Fixed16(data[16..20]) };
+        } else if (std.mem.eql(u8, tag, "cicp")) {
+            cicp = data[0..4].*;
+        } else if ((tag[0] == 'A' or tag[0] == 'D') and tag[1] == '2' and tag[2] == 'B') {
+            // Lookup-table based profiles are not interpreted.
+            return null;
+        } else if (tag[0] == 'B' and tag[1] == '2' and (tag[2] == 'A' or tag[2] == 'D')) {
+            return null;
+        }
+    }
+
+    var tf: headers.TransferFunction = undefined;
+    if (cicp != null and cicp.?[1] == 16) {
+        tf = .pq;
+    } else if (cicp != null and cicp.?[1] == 18) {
+        tf = .hlg;
+    } else if (gray) {
+        tf = curves[3] orelse return null;
+    } else {
+        tf = curves[0] orelse return null;
+        for (curves[1..3]) |curve| {
+            if (!std.meta.eql(curve orelse return null, tf)) return null;
+        }
+    }
+
+    // The illuminant is the media white point adapted back with the chad.
+    const chad_inv = colour.matinv(chad);
+    const illuminant = colour.matmul3vec(chad_inv, wtpt);
+    const ill_sum = illuminant[0] + illuminant[1] + illuminant[2];
+    if (ill_sum <= 0.0) return null;
+    const white_xy = [2]f32{ illuminant[0] / ill_sum, illuminant[1] / ill_sum };
+    const white_point: headers.WhitePoint = if (nearXy(white_xy, colour.illuminant_d65))
+        .d65
+    else if (nearXy(white_xy, colour.illuminant_dci))
+        .dci
+    else if (nearXy(white_xy, colour.illuminant_e))
+        .e
+    else
+        .{ .custom = customXy(white_xy) };
+
+    var primaries: headers.Primaries = .srgb;
+    if (!gray) {
+        var to_xyz: colour.Mat3 = undefined;
+        for (0..3) |c| {
+            const xyz = xyzs[c] orelse return null;
+            to_xyz[c] = xyz[0];
+            to_xyz[3 + c] = xyz[1];
+            to_xyz[6 + c] = xyz[2];
+        }
+        const adapted = colour.matmul3(chad_inv, to_xyz);
+        var p: [3][2]f32 = undefined;
+        for (0..3) |c| {
+            const sum = adapted[c] + adapted[3 + c] + adapted[6 + c];
+            if (sum <= 0.0) return null;
+            p[c] = .{ adapted[c] / sum, adapted[3 + c] / sum };
+        }
+        primaries = if (nearXy(p[0], colour.primaries_srgb[0]) and nearXy(p[1], colour.primaries_srgb[1]) and nearXy(p[2], colour.primaries_srgb[2]))
+            .srgb
+        else if (nearXy(p[0], colour.primaries_p3[0]) and nearXy(p[1], colour.primaries_p3[1]) and nearXy(p[2], colour.primaries_p3[2]))
+            .p3
+        else if (nearXy(p[0], colour.primaries_bt2100[0]) and nearXy(p[1], colour.primaries_bt2100[1]) and nearXy(p[2], colour.primaries_bt2100[2]))
+            .bt2100
+        else
+            .{ .custom = .{ .red = customXy(p[0]), .green = customXy(p[1]), .blue = customXy(p[2]) } };
+    }
+    return .{
+        .color_space = if (gray) .gray else .rgb,
+        .white_point = white_point,
+        .primaries = primaries,
+        .transfer_function = tf,
+        .rendering_intent = intent,
+    };
+}
+
+test "ICC gamma to the codestream gamma field" {
+    try std.testing.expectEqual(headers.TransferFunction.linear, gammaField(65536).?);
+    // ICC gamma 2.2 (u16.16: 144179) encodes with the exponent 1 / 2.2.
+    try std.testing.expectEqual(@as(u32, 4545461), gammaField(144179).?.gamma);
+    try std.testing.expectEqual(headers.TransferFunction.linear, curveTransferFunction("curv" ++ @as([8]u8, @splat(0))).?);
+}
