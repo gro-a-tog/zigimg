@@ -206,3 +206,16 @@ test "JPEG XL: VarDCT from recompressed JPEG" {
 test "JPEG XL: lossy Modular (squeeze) in XYB" {
     try expectLossy("lossy_modular_64x48", 64, 48, .rgb24, "rgb", 1);
 }
+
+test "JPEG XL: VarDCT with restoration filters" {
+    try expectLossy("lossy_rgb_32x32", 32, 32, .rgb24, "rgb", 1);
+    try expectLossy("lossy_gray_32x32", 32, 32, .grayscale8, "gray", 1);
+    try expectLossy("lossy_epf3_64x48", 64, 48, .rgb24, "rgb", 1);
+    try expectLossy("lossy_tiles_96x64", 96, 64, .rgb24, "rgb", 1);
+    try expectLossy("lossy_photo_300x200", 300, 200, .rgb24, "rgb", 1);
+}
+
+test "JPEG XL: VarDCT with upsampling" {
+    try expectLossy("lossy_resampling2_256x256", 256, 256, .rgb24, "rgb", 2);
+    try expectLossy("lossy_resampling4_64x48", 64, 48, .rgb24, "rgb", 2);
+}

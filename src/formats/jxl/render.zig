@@ -287,7 +287,15 @@ pub fn frameToImage(
 // Colour conversion of decoded frames
 
 const colour = @import("colour.zig");
+const filters = @import("filters.zig");
 const vardct = @import("vardct.zig");
+
+/// What the restoration filters need from the decoded frame.
+pub const FilterInput = struct {
+    /// EPF sigma grids per LF group (VarDCT frames), else empty.
+    sigma_grids: []const ?*const FloatPlane = &.{},
+    lf_groups_per_row: usize = 1,
+};
 
 /// Upsamples a chroma-subsampled channel to the full colour sample size
 /// with libjxl's 1:3 / 3:1 interpolation.
@@ -338,6 +346,42 @@ fn upsampleJpegChannel(allocator: std.mem.Allocator, plane: *const FloatPlane, s
     return out;
 }
 
+/// Runs the Gaborish and edge-preserving filters on the colour planes.
+/// Grayscale frames are filtered as three identical channels.
+fn applyRestorationFilters(allocator: std.mem.Allocator, frame_header: *const frame.FrameHeader, planes: *std.ArrayList(FloatPlane), filter_input: FilterInput) Error!void {
+    const filter = &frame_header.restoration_filter;
+    if (!filter.gab.enabled and !filter.epf.enabled()) return;
+    const original_channels = planes.items.len;
+    while (planes.items.len < 3) {
+        const copy = try FloatPlane.init(allocator, planes.items[0].width, planes.items[0].height);
+        @memcpy(copy.data, planes.items[0].data);
+        try planes.append(allocator, copy);
+    }
+    var scratch: [3]FloatPlane = @splat(FloatPlane.empty);
+    defer for (&scratch) |*p| p.deinit(allocator);
+    for (&scratch) |*p| p.* = try FloatPlane.init(allocator, planes.items[0].width, planes.items[0].height);
+
+    if (filter.gab.enabled) {
+        for (planes.items[0..3], &scratch, filter.gab.weights) |*p, *s, weights| {
+            filters.gaborish(p.view(), s.view(), weights);
+            std.mem.swap(FloatPlane, p, s);
+        }
+    }
+    if (filter.epf.enabled()) {
+        const sigmas = filters.SigmaSource{
+            .grids = filter_input.sigma_grids,
+            .lf_groups_per_row = filter_input.lf_groups_per_row,
+            .group_dim = frame_header.groupDim(),
+            .default_sigma = filter.epf.sigma_for_modular,
+        };
+        try filters.edgePreserving(allocator, .{ &planes.items[0], &planes.items[1], &planes.items[2] }, .{ &scratch[0], &scratch[1], &scratch[2] }, sigmas, &filter.epf);
+    }
+    while (planes.items.len > original_channels) {
+        var p = planes.pop().?;
+        p.deinit(allocator);
+    }
+}
+
 /// Assembles a frame from decoded colour planes and the integer extra
 /// channels, converting XYB or YCbCr colour to the image's colour encoding.
 /// Takes ownership of `colour_planes`.
@@ -348,6 +392,7 @@ pub fn buildFrameImage(
     colour_planes: []FloatPlane,
     extra_channels: []const Plane,
     xyb: bool,
+    filter_input: FilterInput,
 ) Error!FrameImage {
     const metadata = &image_header.metadata;
     const width: usize = frame_header.colorSampleWidth();
@@ -380,6 +425,23 @@ pub fn buildFrameImage(
         }
     }
 
+    try applyRestorationFilters(allocator, frame_header, &planes, filter_input);
+
+    // Upsampling of the colour channels to the frame size.
+    const color_shift = @ctz(frame_header.upsampling);
+    if (color_shift > 0) {
+        const full_width: usize = frame_header.width;
+        const full_height: usize = frame_header.height;
+        for (planes.items) |*p| {
+            var up = try filters.upsampleByFactor(allocator, p.view(), color_shift, metadata);
+            defer up.deinit(allocator);
+            var cropped = try FloatPlane.init(allocator, full_width, full_height);
+            for (0..full_height) |y| @memcpy(cropped.row(y), up.row(y)[0..full_width]);
+            p.deinit(allocator);
+            p.* = cropped;
+        }
+    }
+
     var num_color: usize = planes.items.len;
     if (frame_header.do_ycbcr) {
         colour.ycbcrToRgb(planes.items[0].data, planes.items[1].data, planes.items[2].data);
@@ -393,7 +455,9 @@ pub fn buildFrameImage(
         p.deinit(allocator);
     }
 
-    for (extra_channels, metadata.extra_channels) |*src, info| {
+    const full_width: usize = frame_header.width;
+    const full_height: usize = frame_header.height;
+    for (extra_channels, metadata.extra_channels, frame_header.ec_upsampling) |*src, info, ec_upsampling| {
         var dst = try FloatPlane.init(allocator, src.width, src.height);
         errdefer dst.deinit(allocator);
         const depth = info.bit_depth;
@@ -404,10 +468,20 @@ pub fn buildFrameImage(
             const scale = 1.0 / max_value;
             for (dst.data, src.data) |*d, s| d.* = @as(f32, @floatFromInt(s)) * scale;
         }
+        // Extra channels carry their own upsampling on top of the dim_shift.
+        const ec_shift = @ctz(ec_upsampling) + info.dim_shift;
+        if (ec_shift > 0) {
+            var up = try filters.upsampleByFactor(allocator, dst.view(), ec_shift, metadata);
+            defer up.deinit(allocator);
+            var cropped = try FloatPlane.init(allocator, full_width, full_height);
+            for (0..full_height) |y| @memcpy(cropped.row(y), up.row(y)[0..full_width]);
+            dst.deinit(allocator);
+            dst = cropped;
+        }
         try planes.append(allocator, dst);
     }
 
-    return .{ .width = width, .height = height, .num_color = num_color, .channels = try planes.toOwnedSlice(allocator) };
+    return .{ .width = full_width, .height = full_height, .num_color = num_color, .channels = try planes.toOwnedSlice(allocator) };
 }
 
 /// Converts the integer colour channels of a Modular frame to float planes:

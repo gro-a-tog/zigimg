@@ -18,6 +18,7 @@ pub const bit_reader = @import("jxl/bit_reader.zig");
 pub const colour = @import("jxl/colour.zig");
 pub const dct = @import("jxl/dct.zig");
 pub const entropy = @import("jxl/entropy.zig");
+pub const filters = @import("jxl/filters.zig");
 pub const frame = @import("jxl/frame.zig");
 pub const grid = @import("jxl/grid.zig");
 pub const modular = @import("jxl/modular.zig");
@@ -312,9 +313,7 @@ pub const Decoder = struct {
         const header = &current.header;
 
         // Only single, full-size frames so far.
-        if (!header.is_last or header.frame_type != .regular or header.have_crop or header.upsampling != 1) return Image.Error.Unsupported;
-        for (header.ec_upsampling) |u| if (u != 1) return Image.Error.Unsupported;
-        for (meta.extra_channels) |info| if (info.dim_shift != 0) return Image.Error.Unsupported;
+        if (!header.is_last or header.frame_type != .regular or header.have_crop) return Image.Error.Unsupported;
         if (header.width != self.header.size.width or header.height != self.header.size.height) return Image.Error.Unsupported;
 
         const frames = try allocator.alloc(render.FrameImage, 1);
@@ -326,7 +325,7 @@ pub const Decoder = struct {
             const channels = decoded.image.image_channels;
             const num_color = header.encoded_color_channels;
             const colour_planes = try render.modularColourToFloat(allocator, &self.header, num_color, channels, meta.xyb_encoded, decoded.lf_dequant);
-            frames[0] = try render.buildFrameImage(allocator, &self.header, header, colour_planes, channels[num_color..], meta.xyb_encoded);
+            frames[0] = try render.buildFrameImage(allocator, &self.header, header, colour_planes, channels[num_color..], meta.xyb_encoded, .{});
         } else {
             var decoded = try frame.decodeVarDct(&current, allocator, &self.header);
             defer decoded.deinit(allocator);
@@ -335,7 +334,13 @@ pub const Decoder = struct {
                 dst.* = src.*;
                 src.* = render.FloatPlane.empty;
             }
-            frames[0] = try render.buildFrameImage(allocator, &self.header, header, colour_planes, decoded.extra.image.image_channels, meta.xyb_encoded);
+            const sigma_grids = try allocator.alloc(?*const render.FloatPlane, decoded.lf_groups.len);
+            defer allocator.free(sigma_grids);
+            for (sigma_grids, decoded.lf_groups) |*g, *lf_group| g.* = if (lf_group.hf_meta) |*m| &m.epf_sigma else null;
+            frames[0] = try render.buildFrameImage(allocator, &self.header, header, colour_planes, decoded.extra.image.image_channels, meta.xyb_encoded, .{
+                .sigma_grids = sigma_grids,
+                .lf_groups_per_row = header.lfGroupsPerRow(),
+            });
         }
         return frames;
     }
@@ -426,6 +431,7 @@ test {
     _ = colour;
     _ = dct;
     _ = entropy;
+    _ = filters;
     _ = frame;
     _ = grid;
     _ = modular;

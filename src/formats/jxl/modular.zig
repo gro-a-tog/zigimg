@@ -25,6 +25,9 @@ pub const Error = Image.ReadError;
 pub const Grid = grid.View(i32);
 pub const Plane = grid.Plane(i32);
 
+/// Prints the Modular headers and channel layouts being decoded.
+pub var debug_trace: bool = false;
+
 const MAX_TREE_NODES = 1 << 26;
 const MAX_TRANSFORMS = 512;
 const MAX_TRANSFORMED_CHANNELS = 1 << 16;
@@ -38,9 +41,12 @@ pub const ChannelInfo = struct {
     /// Downsampling shifts; -1 for meta channels, which are never grouped.
     hshift: i32,
     vshift: i32,
+    /// Size of the channel before any transform, used to lay out groups.
+    original_width: u32,
+    original_height: u32,
 
     pub fn meta(width: u32, height: u32) ChannelInfo {
-        return .{ .width = width, .height = height, .hshift = -1, .vshift = -1 };
+        return .{ .width = width, .height = height, .hshift = -1, .vshift = -1, .original_width = width, .original_height = height };
     }
 
     /// Whether two channels have the same size and shifts, so that one can
@@ -304,6 +310,19 @@ fn readLocalHeader(allocator: std.mem.Allocator, br: *BitReader, channels: *cons
     var transformed = try channels.clone(allocator);
     defer transformed.deinit(allocator);
     for (header.transforms) |*t| try t.prepare(allocator, &transformed);
+    if (debug_trace) {
+        std.debug.print("modular header: global_tree={} transforms={d} channels {d} -> {d}\n", .{ header.use_global_tree, header.transforms.len, channels.info.items.len, transformed.info.items.len });
+        for (header.transforms) |t| switch (t) {
+            .rct => |r| std.debug.print("  rct begin={d} type={d}\n", .{ r.begin_c, r.rct_type }),
+            .palette => |pal| std.debug.print("  palette begin={d} num_c={d} colors={d} deltas={d}\n", .{ pal.begin_c, pal.num_c, pal.nb_colors, pal.nb_deltas }),
+            .squeeze => |sq| {
+                std.debug.print("  squeeze {d} steps:", .{sq.params.len});
+                for (sq.params) |sp| std.debug.print(" ({s} {s} begin={d} num={d})", .{ if (sp.horizontal) "h" else "v", if (sp.in_place) "inplace" else "append", sp.begin_c, sp.num_c });
+                std.debug.print("\n", .{});
+            },
+        };
+        for (transformed.info.items, 0..) |ch, i| std.debug.print("  ch{d}: {d}x{d} shift {d},{d}\n", .{ i, ch.width, ch.height, ch.hshift, ch.vshift });
+    }
     if (transformed.info.items.len > MAX_TRANSFORMED_CHANNELS) return Error.InvalidData;
 
     var tree: ?MaTree = null;
@@ -333,6 +352,8 @@ pub const ChannelParams = struct {
             .height = shiftSize(self.height, self.vshift),
             .hshift = @intCast(self.hshift),
             .vshift = @intCast(self.vshift),
+            .original_width = self.width,
+            .original_height = self.height,
         };
     }
 };
@@ -510,13 +531,19 @@ pub const ModularImage = struct {
             for (pass.*) |*g| g.* = Subimage.empty(&self.header, self.tree, self.bit_depth);
         }
 
-        for (sub.channel_info.items, sub.grids.items, 0..) |info, tg, i| {
-            if (i < sub.nb_meta_channels or (info.width <= group_dim and info.height <= group_dim)) continue;
+        // Everything from the first channel larger than a group on is
+        // decoded in groups, including smaller channels that follow it.
+        var first: usize = 0;
+        while (first < sub.channel_info.items.len) : (first += 1) {
+            const info = sub.channel_info.items[first];
+            if (first >= sub.nb_meta_channels and (info.width > group_dim or info.height > group_dim)) break;
+        }
+        for (sub.channel_info.items[first..], sub.grids.items[first..]) |info, tg| {
             if (info.hshift < 0 or info.vshift < 0) return Error.InvalidData;
             const hshift: u5 = @intCast(info.hshift);
             const vshift: u5 = @intCast(info.vshift);
-            const original_width = info.width << hshift;
-            const original_height = info.height << vshift;
+            const original_width = info.original_width;
+            const original_height = info.original_height;
             const view = tg.leader;
 
             var target: []Subimage = undefined;
@@ -557,6 +584,8 @@ pub const ModularImage = struct {
                     .height = @intCast(tile.height),
                     .hshift = info.hshift,
                     .vshift = info.vshift,
+                    .original_width = @as(u32, @intCast(tile.width)) << hshift,
+                    .original_height = @as(u32, @intCast(tile.height)) << vshift,
                 });
                 try sub_group.grids.append(allocator, .{ .leader = tile });
             }
@@ -673,6 +702,10 @@ pub const Subimage = struct {
         defer sub.deinit(allocator);
         try sub.channel_info.appendSlice(allocator, channels.info.items);
 
+        if (debug_trace) {
+            std.debug.print("group stream {d}: {d} channels, {d} bytes\n", .{ stream_index, sub.channel_info.items.len, br.data.len });
+            for (sub.channel_info.items, 0..) |ch, i| std.debug.print("  ch{d}: {d}x{d} shift {d},{d}\n", .{ i, ch.width, ch.height, ch.hshift, ch.vshift });
+        }
         try sub.decode(allocator, br, stream_index);
         try sub.finish(allocator);
     }

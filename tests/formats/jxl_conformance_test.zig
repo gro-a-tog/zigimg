@@ -204,16 +204,21 @@ test "JPEG XL conformance suite" {
     var summary: [4]usize = @splat(0);
     var expected_failures: usize = 0;
     var any_present = false;
+    var passing: std.ArrayList([]const u8) = .empty;
+    defer passing.deinit(allocator);
     for (cases) |case| {
         const outcome = try runCase(allocator, io, case.name);
         summary[@backingInt(outcome)] += 1;
         if (outcome != .missing) any_present = true;
+        if (outcome == .pass) try passing.append(allocator, case.name);
         if (case.expected and outcome != .pass) {
             std.debug.print("  {s}: expected to pass, got {s}\n", .{ case.name, @tagName(outcome) });
             expected_failures += 1;
         }
     }
     if (!any_present) return error.SkipZigTest;
-    std.debug.print("\nJPEG XL conformance: {d} pass, {d} fail, {d} unsupported, {d} missing\n", .{ summary[0], summary[1], summary[2], summary[3] });
+    std.debug.print("\nJPEG XL conformance: {d} pass, {d} fail, {d} unsupported, {d} missing\n  passing:", .{ summary[0], summary[1], summary[2], summary[3] });
+    for (passing.items) |name| std.debug.print(" {s}", .{name});
+    std.debug.print("\n", .{});
     try std.testing.expectEqual(@as(usize, 0), expected_failures);
 }
