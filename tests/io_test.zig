@@ -293,7 +293,7 @@ test "io.WriteStream: should write property within a file with a small buffer" {
 
     var reader = &file_reader.interface;
 
-    const read_contents = try reader.readAlloc(std.testing.allocator, TEST_FILE_CONTENTS.len);
+    const read_contents = try reader.readAllocAll(std.testing.allocator, TEST_FILE_CONTENTS.len);
     defer std.testing.allocator.free(read_contents);
 
     try helpers.expectEqSlice(u8, read_contents[0..3], DUMMY_THREE_BYTES[0..]);
@@ -338,7 +338,7 @@ test "io.WriteStream: should write property within a file with a large buffer" {
 
     var reader = &file_reader.interface;
 
-    const read_contents = try reader.readAlloc(std.testing.allocator, TEST_FILE_CONTENTS.len);
+    const read_contents = try reader.readAllocAll(std.testing.allocator, TEST_FILE_CONTENTS.len);
     defer std.testing.allocator.free(read_contents);
 
     try helpers.expectEqSlice(u8, read_contents[0..3], DUMMY_THREE_BYTES[0..]);

@@ -106,7 +106,7 @@ const RLEDecoder = struct {
     }
 };
 
-const RLEPair = packed struct(u8) {
+const RLEPair = bitpack struct(u8) {
     length: u6 = 0,
     identifier: u2 = (1 << 2) - 1,
 };

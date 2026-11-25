@@ -13,7 +13,7 @@ pub const PixelFormatVariant = enum(u4) {
 /// 2. value & 0xF00 gives number of channels
 /// 3. value & 0xF000 gives a special variant number, 1 for Bgr, 2 for Float and 3 for special Rgb 565
 /// Note that palette index formats have number of channels set to 0.
-pub const PixelFormatInfo = packed struct {
+pub const PixelFormatInfo = bitpack struct {
     bits_per_channel: u8 = 0,
     channel_count: u4 = 0,
     variant: PixelFormatVariant = .none,

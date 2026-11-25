@@ -135,7 +135,7 @@ fn FromMethods(comptime T: type) type {
             ScaleValue(AlphaT)
         else {};
 
-    return packed struct(u0) {
+    return bitpack struct(u0) {
         pub fn rgb(r: RedT, g: GreenT, b: BlueT) T {
             return .{
                 .r = r,
@@ -365,7 +365,7 @@ fn FromMethods(comptime T: type) type {
 /// because they use `@fieldParentPtr` to get the parent
 /// struct so they can access its fields.
 ///
-/// NOTE: If the parent struct is a packed struct at a non
+/// NOTE: If the parent struct is a bitpack struct at a non
 ///       byte-aligned address, this will likely result in
 ///       the wrong parent address being selected, leading
 ///       to undefined behavior.
@@ -391,9 +391,9 @@ fn ToMethods(
     const toU16 = ScaleValue(u16);
     const toF32 = ScaleValue(f32);
 
-    return packed struct(u0) {
+    return bitpack struct(u0) {
         const To = @This();
-        const ToPointer = if (@typeInfo(T).@"struct".layout == .@"packed") *align(@sizeOf(T):0:@sizeOf(T)) const To else *const To;
+        const ToPointer = if (@typeInfo(T).@"struct".layout == .@"bitpack") *align(@sizeOf(T):0:@sizeOf(T)) const To else *const To;
 
         comptime {
             std.debug.assert(@FieldType(T, "to") == To);
@@ -414,31 +414,31 @@ fn ToMethods(
 
         pub fn u32Rgba(to: ToPointer) u32 {
             const self = to.getSelf();
-            return @as(u32, toU8(self.r)) << 24 |
-                @as(u32, toU8(self.g)) << 16 |
-                @as(u32, toU8(self.b)) << 8 |
+            return (@as(u32, toU8(self.r)) << 24) |
+                (@as(u32, toU8(self.g)) << 16) |
+                (@as(u32, toU8(self.b)) << 8) |
                 if (has_alpha) toU8(self.a) else 0xff;
         }
 
         pub fn u32Rgb(to: ToPointer) u32 {
             const self = to.getSelf();
-            return @as(u32, toU8(self.r)) << 16 |
-                @as(u32, toU8(self.g)) << 8 |
+            return (@as(u32, toU8(self.r)) << 16) |
+                (@as(u32, toU8(self.g)) << 8) |
                 toU8(self.b);
         }
 
         pub fn u64Rgba(to: ToPointer) u64 {
             const self = to.getSelf();
-            return @as(u64, toU16(self.r)) << 48 |
-                @as(u64, toU16(self.g)) << 32 |
-                @as(u64, toU16(self.b)) << 16 |
+            return (@as(u64, toU16(self.r)) << 48) |
+                (@as(u64, toU16(self.g)) << 32) |
+                (@as(u64, toU16(self.b)) << 16) |
                 if (has_alpha) toU16(self.a) else 0xffff;
         }
 
         pub fn u64Rgb(to: ToPointer) u64 {
             const self = to.getSelf();
-            return @as(u64, toU16(self.r)) << 32 |
-                @as(u64, toU16(self.g)) << 16 |
+            return (@as(u64, toU16(self.r)) << 32) |
+                (@as(u64, toU16(self.g)) << 16) |
                 toU16(self.b);
         }
 
@@ -522,14 +522,14 @@ fn RgbColor(comptime T: type) type {
 }
 
 // NOTE: For all the packed structs colors, the order of color is reversed
-// because the least significant part of the struct needs to be first, as per packed struct rules.
+// because the least significant part of the struct needs to be first, as per bitpack struct rules.
 // Also little endian is assumed for those formats.
 
 // Bgr555
 // OpenGL: n/a
 // Vulkan: VK_FORMAT_B5G5R5A1_UNORM_PACK16
 // Direct3D/DXGI: n/a
-pub const Bgr555 = packed struct {
+pub const Bgr555 = bitpack struct {
     pub const from = FromMethods(@This());
 
     to: ToMethods(@This(), u5, u5, u5, void) = .{},
@@ -543,7 +543,7 @@ pub const Bgr555 = packed struct {
 // OpenGL: GL_R3_G3_B2
 // Vulkan: n/a
 // Direct3D/DXGI: n/a
-pub const Rgb332 = packed struct {
+pub const Rgb332 = bitpack struct {
     pub const from = FromMethods(@This());
 
     to: ToMethods(@This(), u3, u3, u2, void) = .{},
@@ -557,7 +557,7 @@ pub const Rgb332 = packed struct {
 // OpenGL: GL_RGB5
 // Vulkan: VK_FORMAT_R5G5B5A1_UNORM_PACK16
 // Direct3D/DXGI: n/a
-pub const Rgb555 = packed struct {
+pub const Rgb555 = bitpack struct {
     pub const from = FromMethods(@This());
 
     to: ToMethods(@This(), u5, u5, u5, void) = .{},
@@ -571,7 +571,7 @@ pub const Rgb555 = packed struct {
 // OpenGL: n/a
 // Vulkan: VK_FORMAT_R5G6B5_UNORM_PACK16
 // Direct3D/DXGI: n/a
-pub const Rgb565 = packed struct {
+pub const Rgb565 = bitpack struct {
     pub const from = FromMethods(@This());
 
     to: ToMethods(@This(), u5, u6, u5, void) = .{},
@@ -583,7 +583,7 @@ pub const Rgb565 = packed struct {
 
 // Sega Grb333 (as used for color in palettes on the Sega Genesis/Megadrive)
 // Read as little endian
-pub const SegaGrb333 = packed struct {
+pub const SegaGrb333 = bitpack struct {
     pub const from = FromMethods(@This());
 
     to: ToMethods(@This(), u3, u3, u3, void) = .{},
@@ -598,7 +598,7 @@ pub const SegaGrb333 = packed struct {
 
 // Sega Bgr333 (as used for color in palettes on the Sega Genesis/Megadrive)
 // Read as big endian
-pub const SegaBgr333 = packed struct {
+pub const SegaBgr333 = bitpack struct {
     pub const from = FromMethods(@This());
 
     to: ToMethods(@This(), u3, u3, u3, void) = .{},
@@ -761,9 +761,9 @@ fn ToMethodsGrayscale(
     const toU16 = ScaleValue(u16);
     const toF32 = ScaleValue(f32);
 
-    return packed struct(u0) {
+    return bitpack struct(u0) {
         const To = @This();
-        const ToPointer = if (@typeInfo(T).@"struct".layout == .@"packed") *align(@sizeOf(T):0:@sizeOf(T)) const To else *const To;
+        const ToPointer = if (@typeInfo(T).@"struct".layout == .@"bitpack") *align(@sizeOf(T):0:@sizeOf(T)) const To else *const To;
 
         comptime {
             std.debug.assert(@FieldType(T, "to") == To);
@@ -784,31 +784,31 @@ fn ToMethodsGrayscale(
 
         pub fn u32Rgba(to: ToPointer) u32 {
             const self = to.getSelf();
-            return @as(u32, toU8(self.value)) << 24 |
-                @as(u32, toU8(self.value)) << 16 |
-                @as(u32, toU8(self.value)) << 8 |
+            return (@as(u32, toU8(self.value)) << 24) |
+                (@as(u32, toU8(self.value)) << 16) |
+                (@as(u32, toU8(self.value)) << 8) |
                 if (has_alpha) toU8(self.alpha) else 0xff;
         }
 
         pub fn u32Rgb(to: ToPointer) u32 {
             const self = to.getSelf();
-            return @as(u32, toU8(self.value)) << 16 |
-                @as(u32, toU8(self.value)) << 8 |
+            return (@as(u32, toU8(self.value)) << 16) |
+                (@as(u32, toU8(self.value)) << 8) |
                 toU8(self.value);
         }
 
         pub fn u64Rgba(to: ToPointer) u64 {
             const self = to.getSelf();
-            return @as(u64, toU16(self.value)) << 48 |
-                @as(u64, toU16(self.value)) << 32 |
-                @as(u64, toU16(self.value)) << 16 |
+            return (@as(u64, toU16(self.value)) << 48) |
+                (@as(u64, toU16(self.value)) << 32) |
+                (@as(u64, toU16(self.value)) << 16) |
                 if (has_alpha) toU16(self.alpha) else 0xffff;
         }
 
         pub fn u64Rgb(to: ToPointer) u64 {
             const self = to.getSelf();
-            return @as(u64, toU16(self.value)) << 32 |
-                @as(u64, toU16(self.value)) << 16 |
+            return (@as(u64, toU16(self.value)) << 32) |
+                (@as(u64, toU16(self.value)) << 16) |
                 toU16(self.value);
         }
 

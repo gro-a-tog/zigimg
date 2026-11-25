@@ -534,7 +534,7 @@ pub const JXL = struct {
 
         // Read the whole file: the codestream is decoded from memory.
         const remaining_in_stream = (read_stream.getEndPos() catch return Image.ReadError.InvalidData) -| read_stream.getPos();
-        const data = try reader.readAlloc(allocator, @intCast(remaining_in_stream));
+        const data = try reader.readAllocAll(allocator, @intCast(remaining_in_stream));
         defer allocator.free(data);
 
         var decoder = try Decoder.init(allocator, data, default_options);

@@ -10,7 +10,7 @@ const utils = @import("../utils.zig");
 const toU5 = color.ScaleValue(u5);
 const toU8 = color.ScaleValue(u8);
 
-pub const TGAImageType = packed struct(u8) {
+pub const TGAImageType = bitpack struct(u8) {
     indexed: bool = false,
     truecolor: bool = false,
     pad0: bool = false,
@@ -24,7 +24,7 @@ pub const TGAColorMapSpec = extern struct {
     bit_depth: u8 align(1) = 0,
 };
 
-pub const TGADescriptor = packed struct(u8) {
+pub const TGADescriptor = bitpack struct(u8) {
     num_attributes_bit: u4 = 0,
     right_to_left: bool = false,
     top_to_bottom: bool = false,
@@ -146,7 +146,7 @@ const RLEPacketType = enum(u1) {
     repeated = 1,
 };
 
-const RLEPacketHeader = packed struct {
+const RLEPacketHeader = bitpack struct {
     count: u7,
     packet_type: RLEPacketType,
 };

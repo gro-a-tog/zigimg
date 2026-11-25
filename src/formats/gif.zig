@@ -8,7 +8,7 @@ const PixelFormatConverter = @import("../PixelFormatConverter.zig");
 const std = @import("std");
 const utils = @import("../utils.zig");
 
-pub const HeaderFlags = packed struct(u8) {
+pub const HeaderFlags = bitpack struct(u8) {
     global_color_table_size: u3 = 0,
     sorted: bool = false,
     color_resolution: u3 = 0,
@@ -25,7 +25,7 @@ pub const Header = extern struct {
     pixel_aspect_ratio: u8 align(1) = 0,
 };
 
-pub const ImageDescriptorFlags = packed struct(u8) {
+pub const ImageDescriptorFlags = bitpack struct(u8) {
     local_color_table_size: u3 = 0,
     reserved: u2 = 0,
     sort: bool = false,
@@ -49,7 +49,7 @@ pub const DisposeMethod = enum(u3) {
     _,
 };
 
-pub const GraphicControlExtensionFlags = packed struct(u8) {
+pub const GraphicControlExtensionFlags = bitpack struct(u8) {
     has_transparent_color: bool = false,
     user_input: bool = false,
     disposal_method: DisposeMethod = .none,

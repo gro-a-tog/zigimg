@@ -277,8 +277,8 @@ pub fn getInfo(data: []const u8) !Info {
 
     const bits = @as(u32, data[0]) | (@as(u32, data[1]) << 8) | (@as(u32, data[2]) << 16);
     const key_frame = (bits & 1) == 0;
-    const w = (@as(u32, data[7]) << 8 | data[6]) & 0x3fff;
-    const h = (@as(u32, data[9]) << 8 | data[8]) & 0x3fff;
+    const w = ((@as(u32, data[7]) << 8) | data[6]) & 0x3fff;
+    const h = ((@as(u32, data[9]) << 8) | data[8]) & 0x3fff;
 
     if (!key_frame) return error.Unsupported; // Not a keyframe.
     if (((bits >> 1) & 7) > 3) return error.InvalidData; // unknown profile
@@ -519,8 +519,8 @@ const Decoder = struct {
         // Paragraph 9.2
         if (buf.len < 7) return error.InvalidData; // cannot parse picture header
         if (!checkSignature(buf)) return error.InvalidData; // Bad code word
-        self.width = (@as(u32, buf[4]) << 8 | buf[3]) & 0x3fff;
-        self.height = (@as(u32, buf[6]) << 8 | buf[5]) & 0x3fff;
+        self.width = ((@as(u32, buf[4]) << 8) | buf[3]) & 0x3fff;
+        self.height = ((@as(u32, buf[6]) << 8) | buf[5]) & 0x3fff;
         // Note: the scaling bits (buf[4] >> 6, buf[6] >> 6) are ignored, as in libwebp.
         buf = buf[7..];
         if (self.width == 0 or self.height == 0) return error.InvalidData;

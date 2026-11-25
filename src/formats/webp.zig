@@ -31,7 +31,7 @@ const MAX_CANVAS_SIZE = 1 << 24; // 24-bit max for VP8X width/height.
 const MAX_IMAGE_AREA = 1 << 32; // 32-bit max for width x height.
 
 /// VP8X feature flags (first byte of the VP8X payload).
-pub const Features = packed struct(u8) {
+pub const Features = bitpack struct(u8) {
     reserved1: u1 = 0,
     animation: bool = false,
     xmp: bool = false,
@@ -129,7 +129,7 @@ pub const WebP = struct {
         // Read the whole payload, bounded by what the stream actually holds.
         const remaining_in_stream = (read_stream.getEndPos() catch return Image.ReadError.InvalidData) -| read_stream.getPos();
         const body_len: usize = @intCast(@min(@as(u64, riff_size - 4), remaining_in_stream));
-        const body = try reader.readAlloc(allocator, body_len);
+        const body = try reader.readAllocAll(allocator, body_len);
         defer allocator.free(body);
 
         return decodeBody(allocator, body);
