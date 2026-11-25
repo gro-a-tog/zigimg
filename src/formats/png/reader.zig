@@ -438,8 +438,10 @@ fn readAllData(
             const result_pass_line_bytes = pixel_stride * pass_width[pass];
             const deinterlace_stride = xinc[pass] * pixel_stride;
             @memset(prev_row, 0);
-            const destx = start_x[pass] * pixel_stride;
-            var desty = start_y[pass];
+            const destx = @as(usize, start_x[pass]) * pixel_stride;
+            // The row of the picture this pass writes next. The tables hold
+            // bytes, and a picture is taller than a byte counts.
+            var desty: usize = start_y[pass];
             var y: u32 = 0;
             while (y < pass_height[pass]) : (y += 1) {
                 decompress_reader.readSliceAll(current_row[filter_stride - 1 .. pass_length]) catch |err| switch (err) {

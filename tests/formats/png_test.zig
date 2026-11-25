@@ -1082,3 +1082,17 @@ test "png: InfoProcessor on Png Test suite" {
         }
     }
 }
+
+test "png: an interlaced picture taller than 255 rows decodes as its plain copy does" {
+    // Adam7 walks the rows of each pass from a start in a table of bytes;
+    // the row it writes next has to count past 255.
+    const interlaced_bytes = @embedFile("../fixtures/png/interlaced_5x300.png");
+    const plain_bytes = @embedFile("../fixtures/png/plain_5x300.png");
+    var interlaced = try zigimg.Image.fromMemory(helpers.zigimg_test_allocator, interlaced_bytes);
+    defer interlaced.deinit(helpers.zigimg_test_allocator);
+    var plain = try zigimg.Image.fromMemory(helpers.zigimg_test_allocator, plain_bytes);
+    defer plain.deinit(helpers.zigimg_test_allocator);
+    try helpers.expectEq(interlaced.width, 5);
+    try helpers.expectEq(interlaced.height, 300);
+    try std.testing.expectEqualSlices(u8, plain.rawBytes(), interlaced.rawBytes());
+}
