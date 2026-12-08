@@ -1,7 +1,7 @@
 .{
     .name = .zigimg,
     .fingerprint = 0x6d2b443cdaa8f7f3,
-    .minimum_zig_version = "0.18.0-dev.1279+81de6a1c6",
+    .minimum_zig_version = "0.18.0-dev.1727+dc7c69682",
     .version = "0.1.0",
     .paths = .{
         "build.zig",

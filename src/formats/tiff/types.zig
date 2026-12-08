@@ -301,7 +301,7 @@ pub const TagField = extern struct {
 pub const IFD = struct {
     ifd_offset: u32 = 0,
     num_tag_entries: u16 = 0,
-    tags_map: std.AutoHashMap(TagId, TagField),
+    tags_map: std.hash_map.Auto(TagId, TagField),
     next_ifd_offset: u32 = 0,
     read_stream: *io.ReadStream,
     allocator: std.mem.Allocator,
@@ -311,7 +311,7 @@ pub const IFD = struct {
             .allocator = allocator,
             .read_stream = read_stream,
             .ifd_offset = ifd_offset,
-            .tags_map = std.AutoHashMap(TagId, TagField).init(allocator),
+            .tags_map = .empty,
         };
     }
 
@@ -337,7 +337,7 @@ pub const IFD = struct {
             // that we don't need to handle for image decoding.
             const maybe_tag_id = std.enums.fromInt(TagId, tag_id_raw) orelse continue;
 
-            try self.tags_map.put(maybe_tag_id, TagField{
+            try self.tags_map.put(self.allocator, maybe_tag_id, TagField{
                 .data_type = std.mem.toNative(u16, tag.data_type, endianess),
                 .data_count = std.mem.toNative(u32, tag.data_count, endianess),
                 .data_offset = std.mem.toNative(u32, tag.data_offset, endianess),
@@ -349,6 +349,6 @@ pub const IFD = struct {
     }
 
     pub fn deinit(self: *IFD) void {
-        self.tags_map.deinit();
+        self.tags_map.deinit(self.allocator);
     }
 };

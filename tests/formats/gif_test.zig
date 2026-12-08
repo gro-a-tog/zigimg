@@ -649,10 +649,10 @@ test "Iterate on a single GIF file" {
 
 const IniFile = struct {
     area_allocator: std.heap.ArenaAllocator,
-    sections: std.StringArrayHashMapUnmanaged(SectionEntry) = .{},
+    sections: std.array_hash_map.String(SectionEntry) = .empty,
 
     const SectionEntry = struct {
-        dict: std.StringArrayHashMapUnmanaged(Value) = .{},
+        dict: std.array_hash_map.String(Value) = .empty,
 
         pub fn getValue(self: *const SectionEntry, key: []const u8) ?Value {
             return self.dict.get(key);
