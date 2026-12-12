@@ -423,6 +423,41 @@ test "APNG: indexed frames take their colors and alpha from the palette" {
     try expectFrame(image, 1, &.{ red, Rgba32{ .r = 0, .g = 127, .b = 128, .a = 255 }, Rgba32{ .r = 0, .g = 0, .b = 255, .a = 191 }, black });
 }
 
+test "APNG: a tRNS chunk with more entries than the palette is skipped" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const gpa = arena.allocator();
+
+    // The reader used to write the alpha of the third and fourth entries past the palette of two
+    var builder = try Builder.init(gpa, 2, 1, .{ .bit_depth = 8, .color_type = .indexed });
+    try builder.chunk("PLTE", &.{ 255, 0, 0, 0, 255, 0 });
+    try builder.chunk("tRNS", &.{ 0, 64, 128, 255 });
+    try builder.animationControl(2, 0);
+    try builder.frameControl(.{ .width = 2, .height = 1 });
+    try builder.imageData(try zlib(gpa, &.{ 0, 0, 1 }));
+    try builder.frameControl(.{ .width = 2, .height = 1 });
+    try builder.frameData(try zlib(gpa, &.{ 0, 1, 0 }));
+
+    var image = try decode(try builder.end());
+    defer image.deinit(helpers.zigimg_test_allocator);
+
+    try expectFrame(image, 0, &.{ red, green });
+    try expectFrame(image, 1, &.{ green, red });
+
+    // A still image with the same chunks
+    var still_builder = try Builder.init(gpa, 2, 1, .{ .bit_depth = 8, .color_type = .indexed });
+    try still_builder.chunk("PLTE", &.{ 255, 0, 0, 0, 255, 0 });
+    try still_builder.chunk("tRNS", &.{ 0, 64, 128, 255 });
+    try still_builder.imageData(try zlib(gpa, &.{ 0, 0, 1 }));
+
+    var still = try decode(try still_builder.end());
+    defer still.deinit(helpers.zigimg_test_allocator);
+
+    try helpers.expectEq(still.animation.frames.items.len, 0);
+    try std.testing.expectEqualSlices(Rgba32, &.{ red, green }, still.pixels.indexed8.palette[0..2]);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 1 }, still.pixels.indexed8.indices);
+}
+
 test "APNG: grayscale frames with alpha" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

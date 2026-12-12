@@ -1058,6 +1058,10 @@ pub const TrnsProcessor = struct {
         self.processed = true;
         switch (self.trns_data) {
             .index_alpha => |index_alpha| {
+                // A tRNS chunk with more entries than the palette is invalid, and is skipped like the other invalid ones
+                if (index_alpha.len > data.palette.len) {
+                    return;
+                }
                 for (index_alpha, 0..) |alpha, i| {
                     data.palette[i].a = alpha;
                 }
