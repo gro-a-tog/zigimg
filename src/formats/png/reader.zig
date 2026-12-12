@@ -1,3 +1,4 @@
+const Animation = @import("Animation.zig");
 const color = @import("../../color.zig");
 const Image = @import("../../Image.zig");
 const io = @import("../../io.zig");
@@ -123,6 +124,92 @@ const IDatChunksReader = struct {
     }
 };
 
+// Provides reader interface for Zlib stream that reads the frame data of consecutive fdAT chunks
+// of an animated PNG, the way IDatChunksReader does for IDAT chunks. Each fdAT chunk starts with
+// a sequence number, which is checked and is not part of the frame data.
+const FdatChunksReader = struct {
+    source_reader: *std.Io.Reader,
+    buffer: [4096]u8 = undefined,
+    next_sequence: *u32,
+    remaining_chunk_length: u32 = 0,
+    crc: std.hash.Crc32 = undefined,
+    reader: std.Io.Reader = undefined,
+
+    const vtable: std.Io.Reader.VTable = .{
+        .stream = stream,
+    };
+
+    // The header of the first fdAT chunk, which is chunk_length long, has already been read
+    fn init(self: *FdatChunksReader, chunk_length: u32) std.Io.Reader.StreamError!void {
+        self.reader = .{
+            .vtable = &vtable,
+            .buffer = &self.buffer,
+            .seek = 0,
+            .end = 0,
+        };
+
+        try self.startChunk(chunk_length);
+        try self.finishChunks();
+    }
+
+    fn startChunk(self: *FdatChunksReader, chunk_length: u32) std.Io.Reader.StreamError!void {
+        if (chunk_length < @sizeOf(u32)) {
+            return std.Io.Reader.StreamError.ReadFailed;
+        }
+
+        const sequence_number = try self.source_reader.takeArray(@sizeOf(u32));
+        self.crc = std.hash.Crc32.init();
+        self.crc.update(png.Chunks.fdAT.name);
+        self.crc.update(sequence_number);
+
+        if (std.mem.readInt(u32, sequence_number, .big) != self.next_sequence.*) {
+            return std.Io.Reader.StreamError.ReadFailed;
+        }
+        self.next_sequence.* = std.math.add(u32, self.next_sequence.*, 1) catch return std.Io.Reader.StreamError.ReadFailed;
+
+        self.remaining_chunk_length = chunk_length - @sizeOf(u32);
+    }
+
+    // Once the data of a chunk has been read, checks its CRC and goes on to the next fdAT chunk
+    // that holds data, if the frame has one
+    fn finishChunks(self: *FdatChunksReader) std.Io.Reader.StreamError!void {
+        while (self.remaining_chunk_length == 0) {
+            const expected_crc = try self.source_reader.takeInt(u32, .big);
+            if (self.crc.final() != expected_crc) {
+                return std.Io.Reader.StreamError.ReadFailed;
+            }
+
+            const chunk = try self.source_reader.peekStruct(png.ChunkHeader, .big);
+            if (chunk.type != png.Chunks.fdAT.id) {
+                return;
+            }
+            self.source_reader.toss(@sizeOf(png.ChunkHeader));
+
+            try self.startChunk(chunk.length);
+        }
+    }
+
+    // Reader interface
+    fn stream(reader: *std.Io.Reader, writer: *std.Io.Writer, limit: std.Io.Limit) std.Io.Reader.StreamError!usize {
+        const self: *FdatChunksReader = @alignCast(@fieldParentPtr("reader", reader));
+
+        if (self.remaining_chunk_length == 0) {
+            return std.Io.Reader.StreamError.EndOfStream;
+        }
+
+        const destination = limit.slice(try writer.writableSliceGreedy(1));
+        const to_read = @min(destination.len, self.remaining_chunk_length);
+        try self.source_reader.readSliceAll(destination[0..to_read]);
+        self.crc.update(destination[0..to_read]);
+        writer.advance(to_read);
+
+        self.remaining_chunk_length -= @intCast(to_read);
+        try self.finishChunks();
+
+        return to_read;
+    }
+};
+
 /// Loads only the png header from the stream. Useful when you only want metadata.
 pub fn loadHeader(read_stream: *io.ReadStream) Image.ReadError!png.HeaderData {
     var reader = read_stream.reader();
@@ -167,6 +254,9 @@ pub fn loadHeader(read_stream: *io.ReadStream) Image.ReadError!png.HeaderData {
 /// 1. tRNS processor that decodes the tRNS chunk if it exists into an alpha channel
 /// 2. PLTE processor that decodes the indexed image with a palette into a RGB image.
 /// If you pass DefaultOptions.init(.{}) it will only use the tRNS processor.
+/// An animated PNG, which has an acTL chunk before its image data, loads every frame into
+/// Image.animation. Each frame is the whole canvas as it shows during that frame, in the rgba32
+/// format, or in rgba64 when the bit depth is 16, and Image.pixels is the first frame.
 pub fn load(read_stream: *io.ReadStream, allocator: std.mem.Allocator, options: ReaderOptions) Image.ReadError!Image {
     const header = try loadHeader(read_stream);
     var result = Image{};
@@ -174,18 +264,32 @@ pub fn load(read_stream: *io.ReadStream, allocator: std.mem.Allocator, options: 
 
     result.width = header.width;
     result.height = header.height;
-    result.pixels = try loadWithHeader(read_stream, &header, allocator, options);
+    result.pixels = try loadData(read_stream, &header, allocator, options, &result.animation);
 
     return result;
 }
 
 /// Loads the png image for which the header has already been loaded.
 /// For options param description look at the load method docs.
+/// It loads the default image of an animated PNG and none of its frames.
 pub fn loadWithHeader(
     read_stream: *io.ReadStream,
     header: *const png.HeaderData,
     allocator: std.mem.Allocator,
     in_options: ReaderOptions,
+) Image.ReadError!color.PixelStorage {
+    return loadData(read_stream, header, allocator, in_options, null);
+}
+
+// When image_animation is given and the file is an animated PNG, fills it with the frames and
+// returns the first one. Otherwise the chunks of an animation are like any chunk the reader does
+// not know.
+fn loadData(
+    read_stream: *io.ReadStream,
+    header: *const png.HeaderData,
+    allocator: std.mem.Allocator,
+    in_options: ReaderOptions,
+    image_animation: ?*Image.Animation,
 ) Image.ReadError!color.PixelStorage {
     var options = in_options;
     var temp_allocator = options.temp_allocator;
@@ -241,50 +345,176 @@ pub fn loadWithHeader(
                     return Image.ReadError.InvalidData;
                 }
 
-                result = try readAllData(read_stream, header, palette, allocator, &options, &chunk_process_data);
+                result = try @call(.always_inline, readAllData, .{ read_stream, header, palette, allocator, &options, &chunk_process_data });
 
                 data_found = true;
             },
-            png.Chunks.PLTE.id => {
-                if (!header.allowsPalette()) {
-                    return Image.ReadError.InvalidData;
-                }
-                if (palette.len > 0) {
-                    return Image.ReadError.InvalidData;
-                }
-                // We ignore if tRNS is already found
-                if (data_found) {
-                    // If IDAT was already processed we skip and ignore this palette
-                    try read_stream.seekBy(chunk.length + @sizeOf(u32));
-                } else {
-                    if (chunk.length % 3 != 0) {
-                        return Image.ReadError.InvalidData;
-                    }
-
-                    const palette_entries = chunk.length / 3;
-                    if (palette_entries > header.maxPaletteSize()) {
-                        return Image.ReadError.InvalidData;
-                    }
-                    palette = try options.temp_allocator.alloc(color.Rgb24, palette_entries);
-                    const palette_bytes = std.mem.sliceAsBytes(palette);
-                    try reader.readSliceAll(palette_bytes);
-
-                    const expected_crc = try reader.takeInt(u32, .big);
-                    var crc = std.hash.Crc32.init();
-                    crc.update(png.Chunks.PLTE.name);
-                    crc.update(palette_bytes);
-                    const actual_crc = crc.final();
-                    if (expected_crc != actual_crc) {
-                        return Image.ReadError.InvalidData;
-                    }
-
+            png.Chunks.acTL.id => {
+                // An acTL chunk after the image data is out of place, and the file is then a still image
+                if (image_animation == null or data_found) {
                     try callChunkProcessors(options.processors, &chunk_process_data);
+                    continue;
                 }
+
+                return loadAnimation(read_stream, header, palette, allocator, temp_allocator, &options, &chunk_process_data, image_animation.?);
+            },
+            png.Chunks.PLTE.id => {
+                try readPalette(read_stream, header, &options, &chunk_process_data, &palette, data_found);
             },
             else => {
                 try callChunkProcessors(options.processors, &chunk_process_data);
             },
         }
+    }
+}
+
+// Reads the rest of an animated PNG, from the data of its acTL chunk on, into image_animation
+// and returns its first frame. Never inlined, so that the reader of a still image does not grow
+// by it.
+noinline fn loadAnimation(
+    read_stream: *io.ReadStream,
+    header: *const png.HeaderData,
+    in_palette: []color.Rgb24,
+    allocator: std.mem.Allocator,
+    temp_allocator: std.mem.Allocator,
+    options: *const ReaderOptions,
+    chunk_process_data: *ChunkProcessData,
+    image_animation: *Image.Animation,
+) Image.ReadError!color.PixelStorage {
+    const reader = read_stream.reader();
+    var palette = in_palette;
+    var data_found = false;
+
+    const control = try Animation.readControl(reader, chunk_process_data.chunk_length);
+    var animation = try Animation.init(header, control, options.max_animation_bytes);
+    defer animation.deinit(allocator);
+
+    while (true) {
+        const chunk = try reader.takeStruct(png.ChunkHeader, .big);
+        chunk_process_data.chunk_id = chunk.type;
+        chunk_process_data.chunk_length = chunk.length;
+
+        switch (chunk.type) {
+            png.Chunks.IHDR.id, png.Chunks.acTL.id => {
+                return Image.ReadError.InvalidData; // We already processed IHDR and acTL so another one is an error
+            },
+            png.Chunks.IEND.id => {
+                if (!data_found) {
+                    return Image.ReadError.InvalidData;
+                }
+
+                _ = try reader.takeInt(u32, .big); // Read and ignore the crc
+                try callChunkProcessors(options.processors, chunk_process_data);
+
+                return animation.finish(image_animation);
+            },
+            png.Chunks.IDAT.id => {
+                if (data_found) {
+                    return Image.ReadError.InvalidData;
+                }
+
+                if (header.color_type == .indexed and palette.len == 0) {
+                    return Image.ReadError.InvalidData;
+                }
+
+                data_found = true;
+
+                if (animation.pending == null) {
+                    // The default image is no part of the animation, so nothing shows it
+                    try skipAllData(reader, options.processors, chunk_process_data);
+                    continue;
+                }
+
+                // The default image is the first frame
+                var default_image = try readAllData(read_stream, header, palette, allocator, options, chunk_process_data);
+                defer default_image.deinit(allocator);
+
+                try animation.addFrame(allocator, &default_image);
+            },
+            png.Chunks.fcTL.id => {
+                try animation.readFrameControl(reader, chunk.length, !data_found);
+            },
+            png.Chunks.fdAT.id => {
+                // The first fdAT chunk comes after the IDAT chunks, and each frame after its fcTL chunk
+                const frame_control = animation.pending orelse return Image.ReadError.InvalidData;
+                if (!data_found) {
+                    return Image.ReadError.InvalidData;
+                }
+
+                var frame_header = header.*;
+                frame_header.width = frame_control.width;
+                frame_header.height = frame_control.height;
+
+                var frame_data = try readFrameData(
+                    reader,
+                    &frame_header,
+                    palette,
+                    allocator,
+                    temp_allocator,
+                    options,
+                    chunk.length,
+                    chunk_process_data.current_format,
+                    &animation.next_sequence,
+                );
+                defer frame_data.deinit(allocator);
+
+                try animation.addFrame(allocator, &frame_data);
+            },
+            png.Chunks.PLTE.id => {
+                try readPalette(read_stream, header, options, chunk_process_data, &palette, data_found);
+            },
+            else => {
+                try callChunkProcessors(options.processors, chunk_process_data);
+            },
+        }
+    }
+}
+
+// Reads a PLTE chunk whose header has been read into palette, which the temp allocator holds
+fn readPalette(
+    read_stream: *io.ReadStream,
+    header: *const png.HeaderData,
+    options: *const ReaderOptions,
+    chunk_process_data: *ChunkProcessData,
+    palette: *[]color.Rgb24,
+    data_found: bool,
+) Image.ReadError!void {
+    const chunk_length = chunk_process_data.chunk_length;
+
+    if (!header.allowsPalette()) {
+        return Image.ReadError.InvalidData;
+    }
+    if (palette.len > 0) {
+        return Image.ReadError.InvalidData;
+    }
+    // We ignore if tRNS is already found
+    if (data_found) {
+        // If IDAT was already processed we skip and ignore this palette
+        try read_stream.seekBy(chunk_length + @sizeOf(u32));
+    } else {
+        if (chunk_length % 3 != 0) {
+            return Image.ReadError.InvalidData;
+        }
+
+        const palette_entries = chunk_length / 3;
+        if (palette_entries > header.maxPaletteSize()) {
+            return Image.ReadError.InvalidData;
+        }
+        palette.* = try options.temp_allocator.alloc(color.Rgb24, palette_entries);
+        const palette_bytes = std.mem.sliceAsBytes(palette.*);
+        const reader = read_stream.reader();
+        try reader.readSliceAll(palette_bytes);
+
+        const expected_crc = try reader.takeInt(u32, .big);
+        var crc = std.hash.Crc32.init();
+        crc.update(png.Chunks.PLTE.name);
+        crc.update(palette_bytes);
+        const actual_crc = crc.final();
+        if (expected_crc != actual_crc) {
+            return Image.ReadError.InvalidData;
+        }
+
+        try callChunkProcessors(options.processors, chunk_process_data);
     }
 }
 
@@ -296,27 +526,87 @@ fn readAllData(
     options: *const ReaderOptions,
     chunk_process_data: *ChunkProcessData,
 ) Image.ReadError!color.PixelStorage {
+    var idat_chunks_reader: IDatChunksReader = .{};
+    idat_chunks_reader.init(read_stream.reader(), options.processors, chunk_process_data);
+
+    return @call(.always_inline, readPixels, .{ &idat_chunks_reader.reader, header, palette, allocator, options, chunk_process_data.current_format });
+}
+
+// Skips the IDAT chunks of an image that is not to be shown, starting after the header of the first one
+fn skipAllData(reader: *std.Io.Reader, processors: []ReaderProcessor, chunk_process_data: *ChunkProcessData) Image.ReadError!void {
+    var chunk_length = chunk_process_data.chunk_length;
+    while (true) {
+        try reader.discardAll64(@as(u64, chunk_length) + @sizeOf(u32)); // The data and the crc
+        try callChunkProcessors(processors, chunk_process_data);
+
+        const chunk = try reader.peekStruct(png.ChunkHeader, .big);
+        if (chunk.type != png.Chunks.IDAT.id) {
+            return;
+        }
+        reader.toss(@sizeOf(png.ChunkHeader));
+
+        chunk_length = chunk.length;
+    }
+}
+
+// Reads one frame of an animated PNG from its fdAT chunks, starting after the header of the first
+// one, which is chunk_length long. The frame is as large as header says.
+fn readFrameData(
+    reader: *std.Io.Reader,
+    header: *const png.HeaderData,
+    palette: []color.Rgb24,
+    allocator: std.mem.Allocator,
+    temp_allocator: std.mem.Allocator,
+    options: *const ReaderOptions,
+    chunk_length: u32,
+    dest_format: PixelFormat,
+    next_sequence: *u32,
+) Image.ReadError!color.PixelStorage {
+    // What reading a frame allocates for a while is freed with the frame, not with the image
+    var arena_allocator = std.heap.ArenaAllocator.init(temp_allocator);
+    defer arena_allocator.deinit();
+
+    var frame_options = options.*;
+    frame_options.temp_allocator = arena_allocator.allocator();
+
+    var fdat_chunks_reader: FdatChunksReader = .{ .source_reader = reader, .next_sequence = next_sequence };
+    fdat_chunks_reader.init(chunk_length) catch |err| switch (err) {
+        error.ReadFailed, error.WriteFailed => return Image.ReadError.InvalidData,
+        error.EndOfStream => |leftover_err| return leftover_err,
+    };
+
+    const result = try readPixels(&fdat_chunks_reader.reader, header, palette, allocator, &frame_options, dest_format);
+    errdefer result.deinit(allocator);
+
+    // Whatever the Zlib stream left unread of the frame's chunks, so that the next chunk follows
+    _ = fdat_chunks_reader.reader.discardRemaining() catch return Image.ReadError.InvalidData;
+
+    return result;
+}
+
+fn readPixels(
+    data_reader: *std.Io.Reader,
+    header: *const png.HeaderData,
+    palette: []color.Rgb24,
+    allocator: std.mem.Allocator,
+    options: *const ReaderOptions,
+    dest_format: PixelFormat,
+) Image.ReadError!color.PixelStorage {
     const native_endian = comptime @import("builtin").cpu.arch.endian();
     const is_little_endian = native_endian == .little;
 
     const width = header.width;
     const height = header.height;
     const channel_count = header.channelCount();
-    const dest_format = chunk_process_data.current_format;
 
     var result = try color.PixelStorage.init(allocator, dest_format, width * height);
     errdefer result.deinit(allocator);
-
-    var idat_chunks_reader: IDatChunksReader = .{};
-    idat_chunks_reader.init(read_stream.reader(), options.processors, chunk_process_data);
-
-    const idat_reader = &idat_chunks_reader.reader;
 
     // Use temp allocator to allocate zlib decompression buffer
     const decompression_buffer = try options.temp_allocator.alloc(u8, std.compress.flate.max_window_len);
     defer options.temp_allocator.free(decompression_buffer);
 
-    var zlib_decompress = std.compress.flate.Decompress.init(idat_reader, .zlib, decompression_buffer);
+    var zlib_decompress = std.compress.flate.Decompress.init(data_reader, .zlib, decompression_buffer);
 
     if (palette.len > 0) {
         var destination_palette = blk: {
@@ -496,7 +786,10 @@ fn readAllData(
         else => |leftover_err| return leftover_err,
     };
 
-    std.debug.assert(should_be_zero == 0);
+    // More image data than the picture has rows
+    if (should_be_zero != 0) {
+        return Image.ReadError.InvalidData;
+    }
 
     return result;
 }
@@ -938,6 +1231,13 @@ pub const ReaderOptions = struct {
     /// Default is no processors so they are not even compiled in if not used.
     processors: []ReaderProcessor = &[_]ReaderProcessor{},
 
+    /// An animated PNG whose frames would together take more bytes than this is rejected
+    /// as invalid before any frame is allocated, which bounds the memory a damaged or
+    /// hostile file can claim: a file of a few hundred bytes can announce any number of
+    /// frames of any size. A frame takes 4 bytes a pixel of the whole image, or 8 when
+    /// the bit depth is 16.
+    max_animation_bytes: u64 = 1 << 30,
+
     pub fn init(temp_allocator: std.mem.Allocator) ReaderOptions {
         return .{ .temp_allocator = temp_allocator };
     }
@@ -1007,6 +1307,10 @@ else
     CustomReaderOptions1(TrnsProcessor);
 
 // ********************* TESTS *********************
+
+test {
+    _ = Animation;
+}
 
 test "testDefilter" {
     var buffer = [_]u8{ 0, 1, 2, 3, 0, 5, 6, 7 };

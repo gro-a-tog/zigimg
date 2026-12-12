@@ -153,6 +153,7 @@ Currently, this only supports a subset of PAMs where:
 ### PNG - Portable Network Graphics
 
 * Support all pixel formats supported by PNG (grayscale, grayscale+alpha, indexed, truecolor, truecolor with alpha) in 8-bit or 16-bit.
+* Supports animated PNG (APNG) when reading: every frame is decoded to a full RGBA32 canvas, or RGBA64 for 16-bit files, taking blending and disposal into account. `ReaderOptions.max_animation_bytes` bounds the memory the frames of a file can claim
 * Support the mininal chunks in order to decode the image.
 * Can write all supported pixel formats but writing interlaced images is not supported yet.
 

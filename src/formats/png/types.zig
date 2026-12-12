@@ -33,6 +33,9 @@ pub const Chunks = struct {
     pub const tIME = Chunk.init("tIME");
     pub const iCCP = Chunk.init("iCCP");
     pub const sRGB = Chunk.init("sRGB");
+    pub const acTL = Chunk.init("acTL");
+    pub const fcTL = Chunk.init("fcTL");
+    pub const fdAT = Chunk.init("fdAT");
     pub const Any = Chunk.init("_ANY");
 };
 
@@ -93,6 +96,56 @@ pub const CompressionMethod = enum(u8) { deflate = 0, _ };
 
 /// The filter methods supported by PNG
 pub const FilterMethod = enum(u8) { adaptive = 0, _ };
+
+/// What happens to a frame's region of the canvas once the frame has shown, before the next frame is drawn
+pub const DisposeOp = enum(u8) {
+    /// The canvas stays as the frame left it
+    none = 0,
+    /// The region is cleared to fully transparent black
+    background = 1,
+    /// The region goes back to what it held before the frame was drawn
+    previous = 2,
+    _,
+};
+
+/// How a frame's pixels are drawn onto its region of the canvas
+pub const BlendOp = enum(u8) {
+    /// Every component, alpha included, replaces what the region held
+    source = 0,
+    /// The frame is composited over what the region held, by its alpha
+    over = 1,
+    _,
+};
+
+/// The acTL chunk, which makes a PNG an animated one
+pub const AnimationControl = extern struct {
+    num_frames: u32 align(1),
+    /// How many times the animation plays, 0 meaning without end
+    num_plays: u32 align(1),
+};
+
+/// The fcTL chunk, which comes before the image data of each frame
+pub const FrameControl = extern struct {
+    sequence_number: u32 align(1),
+    width: u32 align(1),
+    height: u32 align(1),
+    x_offset: u32 align(1),
+    y_offset: u32 align(1),
+    /// The frame shows for `delay_num / delay_den` seconds
+    delay_num: u16 align(1),
+    /// 0 stands for 100
+    delay_den: u16 align(1),
+    dispose_op: DisposeOp,
+    blend_op: BlendOp,
+
+    const Self = @This();
+
+    /// How long the frame shows, in seconds
+    pub fn duration(self: *const Self) f32 {
+        const denominator: f32 = if (self.delay_den == 0) 100.0 else @floatFromInt(self.delay_den);
+        return @as(f32, @floatFromInt(self.delay_num)) / denominator;
+    }
+};
 
 pub const ChunkHeader = extern struct {
     length: u32 align(1),

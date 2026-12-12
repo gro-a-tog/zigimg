@@ -24,6 +24,7 @@ test {
     _ = @import("src/compressions/lzw.zig");
     _ = @import("tests/color_test.zig");
     _ = @import("tests/io_test.zig");
+    _ = @import("tests/formats/apng_test.zig");
     _ = @import("tests/formats/bmp_test.zig");
     _ = @import("tests/formats/gif_test.zig");
     _ = @import("tests/formats/iff_test.zig");

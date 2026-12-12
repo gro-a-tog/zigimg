@@ -1,5 +1,6 @@
 // Implement PNG image format according to W3C Portable Network Graphics (PNG) specification second edition (ISO/IEC 15948:2003 (E))
 // Last version: https://www.w3.org/TR/PNG/
+// The reader also reads the frames of an animated PNG (APNG), which the third edition specifies: https://www.w3.org/TR/png-3/#apng-frame-based-animation
 
 const ChunkWriter = @import("png/ChunkWriter.zig");
 const color = @import("../color.zig");
@@ -13,6 +14,8 @@ const std = @import("std");
 const types = @import("png/types.zig");
 const deflate = @import("../compressions/deflate.zig");
 
+pub const AnimationControl = types.AnimationControl;
+pub const BlendOp = types.BlendOp;
 pub const ChunkHeader = types.ChunkHeader;
 pub const ChunkProcessData = reader.ChunkProcessData;
 pub const Chunks = types.Chunks;
@@ -21,8 +24,10 @@ pub const CompressionMethod = types.CompressionMethod;
 pub const CustomReaderOptions1 = reader.CustomReaderOptions1;
 pub const CustomReaderOptions2 = reader.CustomReaderOptions2;
 pub const DefaultOptions = reader.DefaultOptions;
+pub const DisposeOp = types.DisposeOp;
 pub const FilterMethod = types.FilterMethod;
 pub const FilterType = types.FilterType;
+pub const FrameControl = types.FrameControl;
 pub const HeaderData = types.HeaderData;
 pub const InfoProcessor = @import("png/InfoProcessor.zig");
 pub const InterlaceMethod = types.InterlaceMethod;
