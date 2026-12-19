@@ -1,5 +1,23 @@
 # Zig Image library
 
+This is a fork of [zigimg](https://github.com/zigimg/zigimg) that builds with
+Zig master and adds decoders for JPEG XL, WebP and animated PNG. It is
+upstream commit 65aaed2 with these changes. It is tested with Zig
+0.18.0-dev.1727+dc7c69682, the minimum version in `build.zig.zon`. Fetch the
+`zig-master` branch: `zig fetch --save git+https://github.com/gro-a-tog/zigimg#zig-master`.
+
+- **JPEG XL decoding.** Modular and VarDCT frames, animation, and concurrent
+  decoding through `std.Io`. It passes all 40 cases of the JPEG XL
+  conformance suite.
+- **WebP decoding.** Lossy, lossless and animated files. The output matches
+  libwebp 1.6.0 bit for bit.
+- **Animated PNG decoding.** The PNG reader decodes every frame of an APNG
+  into `Image.animation`.
+- **PNG fixes.** Interlaced images taller than 255 rows decode correctly. A
+  `tRNS` chunk longer than the palette is skipped instead of overflowing it.
+
+The JPEG XL, WebP and PNG sections below give the details.
+
 This is a work in progress library to create, process, read and write different image formats with [Zig](https://ziglang.org/) programming language.
 
 ![License](https://img.shields.io/github/license/zigimg/zigimg) ![Issue](https://img.shields.io/github/issues-raw/zigimg/zigimg?style=flat) ![Commit](https://img.shields.io/github/last-commit/zigimg/zigimg) ![CI](https://github.com/zigimg/zigimg/workflows/CI/badge.svg)
@@ -8,7 +26,7 @@ This is a work in progress library to create, process, read and write different 
 
 ## Install & Build
 
-This library currently uses zig [master (0.17.0-dev)](https://ziglang.org/download/)
+This library currently uses zig [master (0.18.0-dev)](https://ziglang.org/download/)
 
 ### Use zigimg in your project
 
