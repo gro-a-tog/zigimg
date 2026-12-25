@@ -699,7 +699,13 @@ pub const GIF = struct {
         var previous_canvas = try self.createNewAnimationFrame(frame_list_allocator, final_pixel_format);
         defer previous_canvas.deinit(frame_list_allocator);
 
-        if (self.header.flags.use_global_color_table) {
+        // A first frame with a transparent color leaves the canvas transparent
+        // where it covers nothing, as every browser draws it.
+        const shared_index = self.sharedTransparentIndex();
+        if (shared_index) |transparent_index| {
+            if (final_pixel_format.isIndexed()) fillWithIndex(&canvas, transparent_index);
+            copyFrame(&canvas, &previous_canvas);
+        } else if (self.header.flags.use_global_color_table and !self.startsTransparent()) {
             fillPalette(&canvas, self.global_color_table.data, null);
             fillWithBackgroundColor(&canvas, self.global_color_table.data, self.header.background_color_index);
 
@@ -731,14 +737,14 @@ pub const GIF = struct {
             }
 
             if (self.header.flags.use_global_color_table) {
-                fillPalette(&current_animation_frame, self.global_color_table.data, transparency_index_opt);
+                fillPalette(&current_animation_frame, self.global_color_table.data, shared_index);
             }
 
             for (frame.sub_images.items) |sub_image| {
                 const effective_color_table = if (sub_image.image_descriptor.flags.has_local_color_table) sub_image.local_color_table.data else self.global_color_table.data;
 
                 if (sub_image.image_descriptor.flags.has_local_color_table) {
-                    fillPalette(&current_animation_frame, effective_color_table, transparency_index_opt);
+                    fillPalette(&current_animation_frame, effective_color_table, shared_index);
                 }
 
                 self.renderSubImage(sub_image, &canvas, effective_color_table, transparency_index_opt);
@@ -775,32 +781,84 @@ pub const GIF = struct {
     }
 
     fn fillPalette(current_frame: *Image.AnimationFrame, effective_color_table: []const color.Rgb24, transparency_index_opt: ?u8) void {
-        // TODO: Support transparency index for indexed images
-        _ = transparency_index_opt;
-
         switch (current_frame.pixels) {
             .indexed1 => |pixels| {
                 for (0..@min(effective_color_table.len, pixels.palette.len)) |index| {
                     pixels.palette[index] = color.Rgba32.from.u32Rgb(effective_color_table[index].to.u32Rgb());
+                }
+
+                if (transparency_index_opt) |index| {
+                    if (index < pixels.palette.len) pixels.palette[index].a = 0;
                 }
             },
             .indexed2 => |pixels| {
                 for (0..@min(effective_color_table.len, pixels.palette.len)) |index| {
                     pixels.palette[index] = color.Rgba32.from.u32Rgb(effective_color_table[index].to.u32Rgb());
                 }
+
+                if (transparency_index_opt) |index| {
+                    if (index < pixels.palette.len) pixels.palette[index].a = 0;
+                }
             },
             .indexed4 => |pixels| {
                 for (0..@min(effective_color_table.len, pixels.palette.len)) |index| {
                     pixels.palette[index] = color.Rgba32.from.u32Rgb(effective_color_table[index].to.u32Rgb());
+                }
+
+                if (transparency_index_opt) |index| {
+                    if (index < pixels.palette.len) pixels.palette[index].a = 0;
                 }
             },
             .indexed8 => |pixels| {
                 for (0..@min(effective_color_table.len, pixels.palette.len)) |index| {
                     pixels.palette[index] = color.Rgba32.from.u32Rgb(effective_color_table[index].to.u32Rgb());
                 }
+
+                if (transparency_index_opt) |index| {
+                    if (index < pixels.palette.len) pixels.palette[index].a = 0;
+                }
             },
             else => {},
         }
+    }
+
+    fn fillWithIndex(current_frame: *Image.AnimationFrame, index: u8) void {
+        switch (current_frame.pixels) {
+            .indexed1 => |pixels| @memset(pixels.indices, @intCast(index)),
+            .indexed2 => |pixels| @memset(pixels.indices, @intCast(index)),
+            .indexed4 => |pixels| @memset(pixels.indices, @intCast(index)),
+            .indexed8 => |pixels| @memset(pixels.indices, index),
+            else => std.debug.panic("Pixel format {s} not supported", .{@tagName(current_frame.pixels)}),
+        }
+    }
+
+    fn startsTransparent(self: *const GIF) bool {
+        if (self.frames.items.len == 0) return false;
+        const graphics_control = self.frames.items[0].graphics_control orelse return false;
+        return graphics_control.flags.has_transparent_color;
+    }
+
+    /// The transparent index that every frame of a GIF names, or null where two
+    /// name another or one names none.
+    fn sharedTransparentIndex(self: *const GIF) ?u8 {
+        var shared: ?u8 = null;
+
+        for (self.frames.items) |frame| {
+            const graphics_control = frame.graphics_control orelse return null;
+            if (!graphics_control.flags.has_transparent_color) return null;
+
+            const index = graphics_control.transparent_color_index;
+            if (index != (shared orelse index)) return null;
+            shared = index;
+
+            for (frame.sub_images.items) |sub_image| {
+                const flags = sub_image.image_descriptor.flags;
+                const table = if (flags.has_local_color_table) sub_image.local_color_table.data else self.global_color_table.data;
+                if (index >= table.len) return null;
+            }
+        }
+
+        return shared;
     }
 
     fn fillWithBackgroundColor(current_frame: *Image.AnimationFrame, effective_color_table: []const color.Rgb24, background_color_index: u8) void {
@@ -893,9 +951,7 @@ pub const GIF = struct {
                             return;
                         }
 
-                        if (background_color_index < effective_color_table.len) {
-                            pixels[target_index] = color.Rgba32.from.u32Rgba(effective_color_table[background_color_index].to.u32Rgba());
-                        }
+                        pixels[target_index] = color.Rgba32.from.u32Rgba(0);
                     },
                     else => {
                         std.debug.panic("Pixel format {s} not supported", .{@tagName(canvas.pixels)});
@@ -1101,7 +1157,12 @@ pub const GIF = struct {
 
         total_color_count += max_color_per_frame;
 
-        // TODO: Handle indexed format with transparency
+        // Frames that share no transparent index cannot share the canvas of
+        // an indexed format.
+        if (self.startsTransparent() and self.sharedTransparentIndex() == null) {
+            return .rgba32;
+        }
+
         if (total_color_count <= (1 << 1)) {
             return .indexed1;
         } else if (total_color_count <= (1 << 2)) {

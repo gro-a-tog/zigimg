@@ -1098,3 +1098,16 @@ test "GIF writer roundtrip test suite" {
         }
     }
 }
+
+test "the transparent color of a GIF has no alpha" {
+    const allocator = helpers.zigimg_test_allocator;
+    // Two by one, whose palette is red and green: the first pixel is red and
+    // the second the transparent index 1.
+    const bytes = "GIF89a" ++ "\x02\x00\x01\x00\x80\x01\x00" ++ "\xff\x00\x00\x00\x80\x00" ++
+        "\x21\xf9\x04\x01\x00\x00\x01\x00" ++ "\x2c\x00\x00\x00\x00\x02\x00\x01\x00\x00" ++ "\x02\x02\x44\x0a\x00" ++ "\x3b";
+    var image = try zigimg.Image.fromMemory(allocator, bytes);
+    defer image.deinit(allocator);
+    try image.convert(allocator, .rgba32);
+    try std.testing.expectEqual(zigimg.color.Rgba32{ .r = 255, .g = 0, .b = 0, .a = 255 }, image.pixels.rgba32[0]);
+    try std.testing.expectEqual(0, image.pixels.rgba32[1].a);
+}
