@@ -305,6 +305,36 @@ const testCases = [_]TestCase{
     },
 };
 
+test "Round colors to the nearest level" {
+    // Eight rows of eight pixels of saturated colors, which take the samples of
+    // the transform past their range.
+    const file = "ffd8ffe000104a46494600010100000100010000ffdb004300030202020202030202020303030304" ++
+        "060404040404080606050609080a0a090809090a0c0f0c0a0b0e0b09090d110d0e0f101011100a0c" ++
+        "12131210130f101010ffdb00430103030304030408040408100b090b101010101010101010101010" ++
+        "1010101010101010101010101010101010101010101010101010101010101010101010101010ffc0" ++
+        "0011080008000803011100021101031101ffc40014000100000000000000000000000000000007ff" ++
+        "c4001b10000301010101010000000000000000000203040501061423ffc400150101010000000000" ++
+        "0000000000000000000607ffc4001a110003010101010000000000000000000001020304051312ff" ++
+        "da000c03010002110311003f006df218f0e279bcc6eba185b79f58ae4ddcbb2a27ebeb503f507187" ++
+        "2d2da384ccde0034ab40d7fa47c50d064a4f247b535f4b32b6aa09d680b6659c53e6319b2cd40555" ++
+        "f069c3a15a9f0cad4a4281a8c93ceae416c9c8e7ebb61d11a0943495426960f756b6a5a314ab8c52" ++
+        "56bc54b175485045c45a8c4d263fffd9";
+    // What libjpeg decodes from it.
+    const colors = "fdff000bc8640104fffaf90015c75906c75effff01f8ffff0008ff0ec15dfdfff906cf5b00d153fc00030bcb5210c260" ++
+        "11cb500bc562feff03fff4fff9fffdffff020ec657fffa00ff0401fe0100fff80018ca5c07ca50f7fffd06ca5efdff00" ++
+        "00cb4c01c363fdff04fcfdf700c16afafffff4ffffff0402ffff0912c85af900000500fcfffcfafffe0011c355fbffff" ++
+        "00c15bfffcfff4fffffdfa00ffff080000f3ffff04fe000a18c955f7ff000002f3fefefff4fe0710c96100cb58fffffa";
+
+    var file_bytes: [file.len / 2]u8 = undefined;
+    var color_bytes: [colors.len / 2]u8 = undefined;
+    _ = try std.fmt.hexToBytes(&color_bytes, colors);
+
+    var image = try Image.fromMemory(helpers.zigimg_test_allocator, try std.fmt.hexToBytes(&file_bytes, file));
+    defer image.deinit(helpers.zigimg_test_allocator);
+
+    try std.testing.expectEqualSlices(u8, &color_bytes, image.rawBytes());
+}
+
 test "JPEG writer quality tests" {
     var read_buffer: [4096]u8 = undefined;
     for (testCases) |tc| {

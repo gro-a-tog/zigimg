@@ -18,10 +18,10 @@ const Block = @import("utils.zig").Block;
 const Frame = @This();
 const IDCT1DResult = struct { i32, i32, i32, i32, i32, i32, i32, i32 };
 
-// 30610 is the largest absolute coefficient sum in a guarded 1-D IDCT pass,
+// 61214 is the largest absolute coefficient sum in a guarded 1-D IDCT pass,
 // including the recombination before the shift.
-const IDCT_COEFFICIENT_SUM_MAX = 30610;
-const IDCT_ROUNDING_MAX = (1 << 17) / 2;
+const IDCT_COEFFICIENT_SUM_MAX = 61214;
+const IDCT_ROUNDING_MAX = (1 << 18) / 2;
 const IDCT_INPUT_MAX = (std.math.maxInt(i32) - IDCT_ROUNDING_MAX) / IDCT_COEFFICIENT_SUM_MAX;
 
 allocator: std.mem.Allocator,
@@ -164,10 +164,11 @@ pub fn renderToPixelsRgb(self: *Frame, pixels: []color.Rgb24) Image.ReadError!vo
 pub fn yCbCrToRgbBlock(self: *Frame, y_block: *[3]Block, cbcr_block: *[3]Block, v: usize, h: usize) void {
     const Co_1: @Vector(8, f32) = @splat(@as(f32, 1.402));
     const Co_2: @Vector(8, f32) = @splat(@as(f32, 1.772));
-    const Co_3: @Vector(8, f32) = @splat(@as(f32, 0.344));
-    const Co_4: @Vector(8, f32) = @splat(@as(f32, 0.714));
+    const Co_3: @Vector(8, f32) = @splat(@as(f32, 0.344136));
+    const Co_4: @Vector(8, f32) = @splat(@as(f32, 0.714136));
     const vec_0: @Vector(8, f32) = @splat(0.0);
-    const vec_128: @Vector(8, f32) = @splat(128.0);
+    // Rounds to the nearest level, since the conversion below truncates.
+    const vec_128: @Vector(8, f32) = @splat(128.5);
     const vec_255: @Vector(8, f32) = @splat(255.0);
 
     const y_step = self.vertical_sampling_factor_max;
@@ -312,8 +313,8 @@ pub fn idctBlocks(self: *Frame) Image.ReadError!void {
 // directly from stb_image.h
 // https://github.com/nothings/stb/blob/5c205738c191bcb0abc65c4febfa9bd25ff35234/stb_image.h#L2430C9-L2430C22
 fn f2f(comptime x: f32) i32 {
-    // 4096 = 1 << 12
-    return @trunc(x * 4096 + 0.5);
+    // 8192 = 1 << 13, the precision of libjpeg's accurate integer transform
+    return @round(x * 8192);
 }
 
 fn idct1D(
@@ -343,8 +344,8 @@ fn idct1D(
     var t3 = p1 + p2 * f2f(0.765366865);
     p2 = s0;
     p3 = s4;
-    var t0 = (p2 + p3) * 4096;
-    var t1 = (p2 - p3) * 4096;
+    var t0 = (p2 + p3) * 8192;
+    var t1 = (p2 - p3) * 8192;
     const x0 = t0 + t3;
     const x3 = t0 - t3;
     const x1 = t1 + t2;
@@ -374,6 +375,12 @@ fn idct1D(
     return .{ x0, x1, x2, x3, t0, t1, t2, t3 };
 }
 
+/// Shifts a value of the second pass down to a sample, held to the range of
+/// one (T.81, A.3.1).
+fn toSample(value: i32) i32 {
+    return std.math.clamp(value >> 18, -128, 127);
+}
+
 fn idctBlock(block: *Block) Image.ReadError!void {
     for (0..8) |x| {
         const s0 = block[0 * 8 + x];
@@ -396,19 +403,19 @@ fn idctBlock(block: *Block) Image.ReadError!void {
 
         x0, x1, x2, x3, t0, t1, t2, t3 = try idct1D(s0, s1, s2, s3, s4, s5, s6, s7);
 
-        x0 += 512;
-        x1 += 512;
-        x2 += 512;
-        x3 += 512;
+        x0 += 1024;
+        x1 += 1024;
+        x2 += 1024;
+        x3 += 1024;
 
-        block[0 * 8 + x] = (x0 + t3) >> 10;
-        block[1 * 8 + x] = (x1 + t2) >> 10;
-        block[2 * 8 + x] = (x2 + t1) >> 10;
-        block[3 * 8 + x] = (x3 + t0) >> 10;
-        block[4 * 8 + x] = (x3 - t0) >> 10;
-        block[5 * 8 + x] = (x2 - t1) >> 10;
-        block[6 * 8 + x] = (x1 - t2) >> 10;
-        block[7 * 8 + x] = (x0 - t3) >> 10;
+        block[0 * 8 + x] = (x0 + t3) >> 11;
+        block[1 * 8 + x] = (x1 + t2) >> 11;
+        block[2 * 8 + x] = (x2 + t1) >> 11;
+        block[3 * 8 + x] = (x3 + t0) >> 11;
+        block[4 * 8 + x] = (x3 - t0) >> 11;
+        block[5 * 8 + x] = (x2 - t1) >> 11;
+        block[6 * 8 + x] = (x1 - t2) >> 11;
+        block[7 * 8 + x] = (x0 - t3) >> 11;
     }
 
     for (0..8) |y| {
@@ -433,18 +440,18 @@ fn idctBlock(block: *Block) Image.ReadError!void {
         x0, x1, x2, x3, t0, t1, t2, t3 = try idct1D(s0, s1, s2, s3, s4, s5, s6, s7);
 
         // add 0.5 scaled up by factor
-        x0 += (1 << 17) / 2;
-        x1 += (1 << 17) / 2;
-        x2 += (1 << 17) / 2;
-        x3 += (1 << 17) / 2;
+        x0 += (1 << 18) / 2;
+        x1 += (1 << 18) / 2;
+        x2 += (1 << 18) / 2;
+        x3 += (1 << 18) / 2;
 
-        block[y * 8 + 0] = (x0 + t3) >> 17;
-        block[y * 8 + 1] = (x1 + t2) >> 17;
-        block[y * 8 + 2] = (x2 + t1) >> 17;
-        block[y * 8 + 3] = (x3 + t0) >> 17;
-        block[y * 8 + 4] = (x3 - t0) >> 17;
-        block[y * 8 + 5] = (x2 - t1) >> 17;
-        block[y * 8 + 6] = (x1 - t2) >> 17;
-        block[y * 8 + 7] = (x0 - t3) >> 17;
+        block[y * 8 + 0] = toSample(x0 + t3);
+        block[y * 8 + 1] = toSample(x1 + t2);
+        block[y * 8 + 2] = toSample(x2 + t1);
+        block[y * 8 + 3] = toSample(x3 + t0);
+        block[y * 8 + 4] = toSample(x3 - t0);
+        block[y * 8 + 5] = toSample(x2 - t1);
+        block[y * 8 + 6] = toSample(x1 - t2);
+        block[y * 8 + 7] = toSample(x0 - t3);
     }
 }
