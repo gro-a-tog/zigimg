@@ -1111,3 +1111,23 @@ test "the transparent color of a GIF has no alpha" {
     try std.testing.expectEqual(zigimg.color.Rgba32{ .r = 255, .g = 0, .b = 0, .a = 255 }, image.pixels.rgba32[0]);
     try std.testing.expectEqual(0, image.pixels.rgba32[1].a);
 }
+
+test "a GIF whose loop count and comment stand between a graphic control extension and its image" {
+    // Two frames of one pixel, green and red, that play without end.
+    const bytes = "GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\xff\x00\xff\x00\x00" ++
+        "\x21\xf9\x04\x00\x05\x00\x00\x00" ++
+        "\x21\xff\x0bNETSCAPE2.0\x03\x01\x00\x00\x00" ++
+        "\x21\xfe\x02hi\x00" ++
+        "\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00" ++
+        "\x21\xf9\x04\x00\x07\x00\x00\x00" ++
+        "\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x4c\x01\x00\x3b";
+    var image: zigimg.Image = try .fromMemory(std.testing.allocator, bytes);
+    defer image.deinit(std.testing.allocator);
+
+    const frames = image.animation.frames.items;
+    try std.testing.expectEqual(2, frames.len);
+    try std.testing.expectEqual(zigimg.Image.AnimationLoopInfinite, image.animation.loop_count);
+    try std.testing.expectApproxEqAbs(0.05, frames[0].duration, 1e-6);
+    try std.testing.expectEqual(0, frames[0].pixels.indexed1.indices[0]);
+    try std.testing.expectEqual(1, frames[1].pixels.indexed1.indices[0]);
+}

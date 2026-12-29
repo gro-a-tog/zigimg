@@ -479,12 +479,23 @@ pub const GIF = struct {
                     break :blk graphics_control;
                 };
 
-                const new_block_kind = context.reader.takeEnum(DataBlockKind, .little) catch {
-                    return Image.ReadError.InvalidData;
-                };
-
-                // Continue reading the graphics rendering block
-                try self.readGraphicRenderingBlock(context, new_block_kind, null);
+                // Some encoders put a comment or the loop count between a
+                // Graphic Control Extension and its image.
+                while (true) {
+                    const new_block_kind = context.reader.takeEnum(DataBlockKind, .little) catch {
+                        return Image.ReadError.InvalidData;
+                    };
+                    if (new_block_kind != .extension) {
+                        return self.readGraphicRenderingBlock(context, new_block_kind, null);
+                    }
+                    const new_extension_kind = context.reader.takeEnum(ExtensionKind, .little) catch {
+                        return Image.ReadError.InvalidData;
+                    };
+                    switch (new_extension_kind) {
+                        .comment, .application_extension => try self.readSpecialPurposeBlock(context, new_extension_kind),
+                        else => return self.readGraphicRenderingBlock(context, new_block_kind, new_extension_kind),
+                    }
+                }
             } else if (extension_kind == .plain_text) {
                 try self.readGraphicRenderingBlock(context, block_kind, extension_kind_opt);
             }
