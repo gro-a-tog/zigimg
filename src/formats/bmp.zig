@@ -26,6 +26,7 @@ pub const CompressionMethod = enum(u32) {
     cmyk = 11,
     cmyk_rle8 = 12,
     cmyk_rle4 = 13,
+    _,
 };
 
 pub const BitmapColorSpace = enum(u32) {
@@ -34,6 +35,7 @@ pub const BitmapColorSpace = enum(u32) {
     windows_color_space = utils.toMagicNumber("Win ", .big),
     profile_linked = utils.toMagicNumber("LINK", .big),
     profile_embedded = utils.toMagicNumber("MBED", .big),
+    _,
 };
 
 pub const BitmapIntent = enum(u32) {
@@ -41,6 +43,7 @@ pub const BitmapIntent = enum(u32) {
     graphics = 2,
     images = 4,
     absolute_colorimetric = 8,
+    _,
 };
 
 pub const CieXyz = extern struct {
@@ -288,32 +291,16 @@ pub const BMP = struct {
             else => return Image.Error.Unsupported,
         };
 
-        var pixels: color.PixelStorage = undefined;
+        const pixel_format = try self.pixelFormat();
+        const pixel_width = std.math.cast(usize, self.width()) orelse return Image.ReadError.InvalidData;
+        // A negative height is for lines from the top down
+        const pixel_height = std.math.cast(usize, self.height()) orelse return Image.Error.Unsupported;
 
-        // Read pixel data
-        _ = switch (self.info_header) {
-            .v4 => |v4Header| {
-                const pixel_width = v4Header.width;
-                const pixel_height = v4Header.height;
-                const pixel_format = try findPixelFormat(v4Header.bit_count, v4Header.compression_method);
+        const pixel_count = try Image.countPixels(pixel_width, pixel_height, pixel_format, 1);
+        var pixels = try color.PixelStorage.init(allocator, pixel_format, pixel_count);
+        errdefer pixels.deinit(allocator);
 
-                pixels = try color.PixelStorage.init(allocator, pixel_format, @intCast(pixel_width * pixel_height));
-                errdefer pixels.deinit(allocator);
-
-                try readPixels(reader, pixel_width, pixel_height, &pixels);
-            },
-            .v5 => |v5Header| {
-                const pixel_width = v5Header.width;
-                const pixel_height = v5Header.height;
-                const pixel_format = try findPixelFormat(v5Header.bit_count, v5Header.compression_method);
-
-                pixels = try color.PixelStorage.init(allocator, pixel_format, @intCast(pixel_width * pixel_height));
-                errdefer pixels.deinit(allocator);
-
-                try readPixels(reader, pixel_width, pixel_height, &pixels);
-            },
-            else => return Image.Error.Unsupported,
-        };
+        try readPixels(reader, pixel_width, pixel_height, &pixels);
 
         return pixels;
     }
@@ -350,7 +337,7 @@ pub const BMP = struct {
         }
     }
 
-    fn readPixels(reader: *std.Io.Reader, pixel_width: i32, pixel_height: i32, pixels: *color.PixelStorage) Image.ReadError!void {
+    fn readPixels(reader: *std.Io.Reader, pixel_width: usize, pixel_height: usize, pixels: *color.PixelStorage) Image.ReadError!void {
         return switch (pixels.*) {
             .bgr24 => {
                 return readPixelsInternal(pixels.bgr24, reader, pixel_width, pixel_height);
@@ -364,17 +351,14 @@ pub const BMP = struct {
         };
     }
 
-    fn readPixelsInternal(pixels: anytype, reader: *std.Io.Reader, pixel_width: i32, pixel_height: i32) Image.ReadError!void {
+    fn readPixelsInternal(pixels: anytype, reader: *std.Io.Reader, pixel_width: usize, pixel_height: usize) Image.ReadError!void {
         const ColorBufferType = @typeInfo(@TypeOf(pixels)).pointer.child;
 
-        var x: i32 = 0;
-        var y: i32 = pixel_height - 1;
-        while (y >= 0) : (y -= 1) {
-            const scanline = y * pixel_width;
-
-            x = 0;
-            while (x < pixel_width) : (x += 1) {
-                pixels[@intCast(scanline + x)] = try reader.takeStruct(ColorBufferType, .little);
+        var y = pixel_height;
+        while (y > 0) {
+            y -= 1;
+            for (pixels[y * pixel_width ..][0..pixel_width]) |*pixel| {
+                pixel.* = try reader.takeStruct(ColorBufferType, .little);
             }
         }
     }

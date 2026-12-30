@@ -64,11 +64,13 @@ pub const Colorspace = enum(u8) {
 
     /// Every channel is linear
     linear = 1,
+    _,
 };
 
 pub const Format = enum(u8) {
     rgb = 3,
     rgba = 4,
+    _,
 };
 
 pub const Header = extern struct {
@@ -170,6 +172,7 @@ pub const QOI = struct {
         return switch (self.header.format) {
             .rgb => PixelFormat.rgb24,
             .rgba => PixelFormat.rgba32,
+            _ => Image.ReadError.InvalidData,
         };
     }
 
@@ -186,14 +189,14 @@ pub const QOI = struct {
 
         const pixel_format = try self.pixelFormat();
 
-        var pixels = try color.PixelStorage.init(allocator, pixel_format, self.width() * self.height());
+        const pixels_size = try Image.countPixels(self.width(), self.height(), pixel_format, 1);
+        var pixels = try color.PixelStorage.init(allocator, pixel_format, pixels_size);
         errdefer pixels.deinit(allocator);
 
         var current_color = QoiColor{ .r = 0, .g = 0, .b = 0, .a = 0xFF };
         var color_lut = std.mem.zeroes([64]QoiColor);
 
         var index: usize = 0;
-        const pixels_size: usize = @as(usize, self.header.width) * @as(usize, self.header.height);
 
         while (index < pixels_size) {
             const byte = try reader.takeByte();

@@ -77,3 +77,9 @@ test "Farbfeld: read writeImage output" {
 
     try helpers.expectEq(decoded_image.pixels.rgba64[0], source_pixels.rgba64[0]);
 }
+
+test "farbfeld: small pictures read whole, damaged and without memory" {
+    try helpers.expectSmall(&.{
+        .{ "rgba.ff", "rgba" },
+    });
+}

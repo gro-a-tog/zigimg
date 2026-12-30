@@ -307,3 +307,9 @@ test "Write a v5 bitmap when writing an image with bgra32 pixel format" {
         try helpers.expectEq(read_image_pixels.bgra32[index].to.u32Rgb(), hex_color);
     }
 }
+
+test "BMP: small pictures read whole, damaged and without memory" {
+    try helpers.expectSmall(&.{
+        .{ "rgba.bmp", "rgba" },
+    });
+}

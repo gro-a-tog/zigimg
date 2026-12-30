@@ -61,3 +61,10 @@ test "Write qoi file" {
 
     try std.testing.expectEqualSlices(u8, zero_qoi[0..], result_image);
 }
+
+test "QOI: small pictures read whole, damaged and without memory" {
+    try helpers.expectSmall(&.{
+        .{ "rgb.qoi", "rgb" },
+        .{ "rgba.qoi", "rgba" },
+    });
+}

@@ -81,7 +81,8 @@ pub const Farbfeld = struct {
         // read width and height
         self.header = reader.takeStruct(Header, .big) catch return Image.ReadError.InvalidData;
 
-        const pixels = try color.PixelStorage.init(allocator, .rgba64, @as(usize, self.header.width) * @as(usize, self.header.height));
+        const pixel_count = try Image.countPixels(self.header.width, self.header.height, .rgba64, 1);
+        const pixels = try color.PixelStorage.init(allocator, .rgba64, pixel_count);
         errdefer pixels.deinit(allocator);
 
         for (pixels.rgba64) |*pixel| {
