@@ -291,3 +291,10 @@ test "reads rgba pam with maxval 65535" {
         .{ .r = 31353, .g = 31867, .b = 32381, .a = 49791 },
     });
 }
+
+test "PAM: small pictures read whole, damaged and without memory" {
+    try helpers.expectSmall(&.{
+        .{ "rgb.pam", "rgb" },
+        .{ "graya.pam", "graya" },
+    });
+}

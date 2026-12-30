@@ -90,7 +90,8 @@ const Header = struct {
                 const line = line_buffer_stream.written(); // empty lines are meaningless
                 if (line.len == 0) continue;
                 if (line[0] == '#') { // comment
-                    try comments.append(allocator, try allocator.dupe(u8, line[1..]));
+                    try comments.ensureUnusedCapacity(allocator, 1);
+                    comments.appendAssumeCapacity(try allocator.dupe(u8, line[1..]));
                     continue;
                 }
 
@@ -202,11 +203,13 @@ const Header = struct {
 
     /// Initializes an `Image` with the values that `header`
     /// contains. Returns `error.OutOfMemory` if allocation fails.
-    fn initImage(header: Header, allocator: std.mem.Allocator) error{OutOfMemory}!Image {
+    fn initImage(header: Header, allocator: std.mem.Allocator) Image.ReadError!Image {
+        const pixel_format = header.getPixelFormat();
+        const pixel_count = try Image.countPixels(header.width, header.height, pixel_format, 1);
         var image = Image{};
         image.width = header.width;
         image.height = header.height;
-        image.pixels = try color.PixelStorage.init(allocator, header.getPixelFormat(), header.width * header.height);
+        image.pixels = try color.PixelStorage.init(allocator, pixel_format, pixel_count);
         return image;
     }
 
@@ -334,11 +337,9 @@ pub const PAM = struct {
     }
 
     pub fn readImage(allocator: std.mem.Allocator, read_stream: *io.ReadStream) Image.ReadError!Image {
-        var result = Image{};
-        errdefer result.deinit(allocator);
-
         var image_list = try read(allocator, read_stream);
         defer image_list.deinit(allocator);
+        errdefer for (image_list.items) |*item| item.pixels.deinit(allocator);
 
         if (image_list.items.len == 0) {
             return Image.ReadError.InvalidData;
@@ -346,16 +347,16 @@ pub const PAM = struct {
 
         // Result image will be the first image
         var image = image_list.items[0];
+        errdefer image.animation.frames.deinit(allocator);
 
-        // Try to make the other images "animation" frames if they have the same width and height as the first image
-        for (1..image_list.items.len) |index| {
-            const frame = image_list.items[index];
+        // Try to make the images "animation" frames if they have the same width and height as the first image
+        if (image_list.items.len > 1) for (image_list.items) |frame| {
             if (frame.width != image.width or frame.height != image.height or std.meta.activeTag(frame.pixels) != std.meta.activeTag(image.pixels)) {
                 return Image.ReadError.Unsupported; // no obvious way to have multiple frames with different dimensions
             }
 
             try image.animation.frames.append(allocator, Image.AnimationFrame{ .pixels = frame.pixels, .duration = 0 });
-        }
+        };
 
         return image;
     }
@@ -364,9 +365,13 @@ pub const PAM = struct {
         const reader = read_stream.reader();
 
         var image_list: std.ArrayList(Image) = .empty;
-        errdefer image_list.deinit(allocator);
+        errdefer {
+            for (image_list.items) |*image| image.deinit(allocator);
+            image_list.deinit(allocator);
+        }
 
         while (try readFrame(allocator, reader)) |image| {
+            errdefer image.pixels.deinit(allocator);
             try image_list.append(allocator, image);
         }
 
@@ -474,7 +479,8 @@ pub const PAM = struct {
             try writeFrame(writer, image, .{ .pam = .{ .comments = comments.items } });
         }
 
-        for (image.animation.frames.items) |frame| {
+        // The first frame is the image itself
+        for (image.animation.frames.items[@min(1, image.animation.frames.items.len)..]) |frame| {
             if (add_duration_as_comment)
                 try comments.append(allocator, try std.fmt.bufPrint(&duration_buffer, "duration: {d}", .{frame.duration}));
             defer {
