@@ -799,8 +799,8 @@ test "APNG: a small file that announces a huge animation is rejected before it a
         // The largest canvas a PNG can have
         .{ std.math.maxInt(u31), std.math.maxInt(u31), 1, 16 },
         .{ std.math.maxInt(u31), std.math.maxInt(u31), std.math.maxInt(u32), 16 },
-        // One frame under the default limit whose rows no 32 bits count
-        .{ 200_000_000, 1, 1, 8 },
+        // One frame over the default limit
+        .{ 300_000_000, 1, 1, 8 },
     }) |sizes| {
         var builder = try Builder.init(arena.allocator(), sizes[0], sizes[1], .{ .bit_depth = sizes[3] });
         try builder.animationControl(sizes[2], 0);

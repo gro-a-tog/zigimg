@@ -133,6 +133,8 @@ pub const GIF = struct {
     comments: std.ArrayList(CommentExtension) = .empty,
     application_infos: std.ArrayList(ApplicationExtension) = .empty,
     arena_allocator: std.heap.ArenaAllocator = undefined,
+    /// Where `read` stops.
+    max_frames: usize = std.math.maxInt(usize),
 
     pub const SubImage = struct {
         local_color_table: utils.FixedStorage(color.Rgb24, 256) = .{},
@@ -186,6 +188,7 @@ pub const GIF = struct {
         return FormatInterface{
             .formatDetect = formatDetect,
             .readImage = readImage,
+            .readImageOptions = readImageOptions,
             .writeImage = writeImage,
         };
     }
@@ -208,11 +211,16 @@ pub const GIF = struct {
     }
 
     pub fn readImage(allocator: std.mem.Allocator, read_stream: *io.ReadStream) Image.ReadError!Image {
+        return readImageOptions(allocator, read_stream, .{});
+    }
+
+    pub fn readImageOptions(allocator: std.mem.Allocator, read_stream: *io.ReadStream, options: Image.ReadOptions) Image.ReadError!Image {
         var result = Image{};
         errdefer result.deinit(allocator);
 
         var gif = GIF.init(allocator);
         defer gif.deinit();
+        gif.max_frames = options.max_frames;
 
         const frames = try gif.read(read_stream);
         if (frames.items.len == 0) {
@@ -426,6 +434,7 @@ pub const GIF = struct {
             }
 
             if (is_graphic_block) {
+                if (self.frames.items.len == self.max_frames and startsFrame(context, extension_kind_opt)) return;
                 try self.readGraphicBlock(context, current_block, extension_kind_opt);
             } else {
                 try self.readSpecialPurposeBlock(context, extension_kind_opt.?);
@@ -435,6 +444,13 @@ pub const GIF = struct {
                 return Image.ReadError.InvalidData;
             };
         }
+    }
+
+    /// Whether a graphic block belongs to a new frame. Without the extension of
+    /// an animation, the images of a file lie on top of each other in one.
+    fn startsFrame(context: *const ReaderContext, extension_kind_opt: ?ExtensionKind) bool {
+        if (extension_kind_opt) |extension_kind| return extension_kind == .graphic_control;
+        return context.current_frame_data == null or context.has_animation_application_extension;
     }
 
     // <Graphic Block> ::= [Graphic Control Extension] <Graphic-Rendering Block>
@@ -489,9 +505,7 @@ pub const GIF = struct {
                 try self.readGraphicRenderingBlock(context, block_kind, extension_kind_opt);
             }
         } else {
-            if (context.current_frame_data == null) {
-                context.current_frame_data = try self.allocNewFrame();
-            } else if (context.has_animation_application_extension) {
+            if (startsFrame(context, null)) {
                 context.current_frame_data = try self.allocNewFrame();
             }
 

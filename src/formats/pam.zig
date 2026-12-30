@@ -323,6 +323,7 @@ pub const PAM = struct {
         return FormatInterface{
             .formatDetect = formatDetect,
             .readImage = readImage,
+            .readImageOptions = readImageOptions,
             .writeImage = writeImage,
         };
     }
@@ -337,7 +338,11 @@ pub const PAM = struct {
     }
 
     pub fn readImage(allocator: std.mem.Allocator, read_stream: *io.ReadStream) Image.ReadError!Image {
-        var image_list = try read(allocator, read_stream);
+        return readImageOptions(allocator, read_stream, .{});
+    }
+
+    pub fn readImageOptions(allocator: std.mem.Allocator, read_stream: *io.ReadStream, options: Image.ReadOptions) Image.ReadError!Image {
+        var image_list = try readFrames(allocator, read_stream, options.max_frames);
         defer image_list.deinit(allocator);
         errdefer for (image_list.items) |*item| item.pixels.deinit(allocator);
 
@@ -362,6 +367,10 @@ pub const PAM = struct {
     }
 
     pub fn read(allocator: std.mem.Allocator, read_stream: *io.ReadStream) Image.ReadError!std.ArrayList(Image) {
+        return readFrames(allocator, read_stream, std.math.maxInt(usize));
+    }
+
+    fn readFrames(allocator: std.mem.Allocator, read_stream: *io.ReadStream, max_frames: usize) Image.ReadError!std.ArrayList(Image) {
         const reader = read_stream.reader();
 
         var image_list: std.ArrayList(Image) = .empty;
@@ -370,7 +379,8 @@ pub const PAM = struct {
             image_list.deinit(allocator);
         }
 
-        while (try readFrame(allocator, reader)) |image| {
+        while (image_list.items.len < max_frames) {
+            const image = try readFrame(allocator, reader) orelse break;
             errdefer image.pixels.deinit(allocator);
             try image_list.append(allocator, image);
         }

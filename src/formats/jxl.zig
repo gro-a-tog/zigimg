@@ -205,6 +205,8 @@ pub const Options = struct {
     /// for grayscale images) when the encoding is only given by an ICC
     /// profile that does not describe a signalled encoding.
     xyb_output: ?headers.ColorEncoding = null,
+    /// How many frames `Decoder.decode` reads, one or more.
+    max_frames: usize = std.math.maxInt(usize),
     /// Upper bound on concurrent tasks, defaults to the CPU count.
     max_threads: ?usize = null,
     /// Mix spot colour extra channels into the colour channels, like djxl.
@@ -544,7 +546,8 @@ pub const Decoder = struct {
 
         image.animation.loop_count = if (animation.num_loops == 0) Image.AnimationLoopInfinite else @intCast(@min(animation.num_loops, std.math.maxInt(i32)));
         try image.animation.frames.append(allocator, .{ .pixels = image.pixels, .duration = first.duration });
-        while (try self.nextImage(&iterator, image.animation.frames.items.len)) |next| {
+        while (image.animation.frames.items.len < self.options.max_frames) {
+            const next = try self.nextImage(&iterator, image.animation.frames.items.len) orelse break;
             var next_image = next.image;
             errdefer next_image.deinit(allocator);
             try image.animation.frames.append(allocator, .{ .pixels = next_image.pixels, .duration = next.duration });
@@ -572,6 +575,7 @@ pub const JXL = struct {
         return FormatInterface{
             .formatDetect = formatDetect,
             .readImage = readImage,
+            .readImageOptions = readImageOptions,
             .writeImage = writeImage,
         };
     }
@@ -585,6 +589,10 @@ pub const JXL = struct {
     }
 
     pub fn readImage(allocator: std.mem.Allocator, read_stream: *io.ReadStream) Image.ReadError!Image {
+        return readImageOptions(allocator, read_stream, .{});
+    }
+
+    pub fn readImageOptions(allocator: std.mem.Allocator, read_stream: *io.ReadStream, options: Image.ReadOptions) Image.ReadError!Image {
         const reader = read_stream.reader();
 
         // Read the whole file: the codestream is decoded from memory.
@@ -592,7 +600,9 @@ pub const JXL = struct {
         const data = try reader.readAllocAll(allocator, @intCast(remaining_in_stream));
         defer allocator.free(data);
 
-        var decoder = try Decoder.init(allocator, data, default_options);
+        var decoder_options = default_options;
+        decoder_options.max_frames = options.max_frames;
+        var decoder = try Decoder.init(allocator, data, decoder_options);
         defer decoder.deinit();
         return decoder.decode();
     }

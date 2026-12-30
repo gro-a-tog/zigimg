@@ -104,6 +104,7 @@ pub const WebP = struct {
         return FormatInterface{
             .formatDetect = formatDetect,
             .readImage = readImage,
+            .readImageOptions = readImageOptions,
             .writeImage = writeImage,
         };
     }
@@ -115,6 +116,10 @@ pub const WebP = struct {
     }
 
     pub fn readImage(allocator: std.mem.Allocator, read_stream: *io.ReadStream) Image.ReadError!Image {
+        return readImageOptions(allocator, read_stream, .{});
+    }
+
+    pub fn readImageOptions(allocator: std.mem.Allocator, read_stream: *io.ReadStream, options: Image.ReadOptions) Image.ReadError!Image {
         const reader = read_stream.reader();
 
         const riff_header = try reader.takeArray(RIFF_HEADER_SIZE);
@@ -131,7 +136,7 @@ pub const WebP = struct {
         const body = try reader.readAllocAll(allocator, body_len);
         defer allocator.free(body);
 
-        return decodeBody(allocator, body);
+        return decodeBody(allocator, body, options);
     }
 
     pub fn writeImage(
@@ -149,7 +154,7 @@ pub const WebP = struct {
 };
 
 /// Decodes the chunks following the RIFF header.
-fn decodeBody(allocator: std.mem.Allocator, body: []const u8) Image.ReadError!Image {
+fn decodeBody(allocator: std.mem.Allocator, body: []const u8, options: Image.ReadOptions) Image.ReadError!Image {
     var chunks = ChunkIterator{ .data = body };
     const first = (try chunks.next()) orelse return Image.ReadError.InvalidData;
 
@@ -167,7 +172,7 @@ fn decodeBody(allocator: std.mem.Allocator, body: []const u8) Image.ReadError!Im
                 .pixels = try argbToPixelStorage(allocator, decoded.argb),
             };
         },
-        .VP8X => return decodeExtended(allocator, first.payload, &chunks),
+        .VP8X => return decodeExtended(allocator, first.payload, &chunks, options),
         else => return Image.ReadError.InvalidData,
     }
 }
@@ -178,7 +183,7 @@ const Canvas = struct {
     features: Features,
 };
 
-fn decodeExtended(allocator: std.mem.Allocator, vp8x: []const u8, chunks: *ChunkIterator) Image.ReadError!Image {
+fn decodeExtended(allocator: std.mem.Allocator, vp8x: []const u8, chunks: *ChunkIterator, options: Image.ReadOptions) Image.ReadError!Image {
     if (vp8x.len < VP8X_CHUNK_SIZE) return Image.ReadError.InvalidData;
 
     const canvas = Canvas{
@@ -189,7 +194,7 @@ fn decodeExtended(allocator: std.mem.Allocator, vp8x: []const u8, chunks: *Chunk
     _ = try Image.countPixels(canvas.width, canvas.height, .rgba32, 1);
 
     if (canvas.features.animation) {
-        return decodeAnimation(allocator, canvas, chunks);
+        return decodeAnimation(allocator, canvas, chunks, options);
     }
 
     var alpha_chunk: ?[]const u8 = null;
@@ -249,7 +254,7 @@ const FrameInfo = struct {
     }
 };
 
-fn decodeAnimation(allocator: std.mem.Allocator, canvas: Canvas, chunks: *ChunkIterator) Image.ReadError!Image {
+fn decodeAnimation(allocator: std.mem.Allocator, canvas: Canvas, chunks: *ChunkIterator, options: Image.ReadOptions) Image.ReadError!Image {
     var result = Image{ .width = canvas.width, .height = canvas.height };
     errdefer result.deinit(allocator);
 
@@ -322,6 +327,7 @@ fn decodeAnimation(allocator: std.mem.Allocator, canvas: Canvas, chunks: *ChunkI
                     // The first frame is shared with the image pixels.
                     result.pixels = animation_frame.pixels;
                 }
+                if (result.animation.frames.items.len == options.max_frames) return result;
             },
             else => {},
         }

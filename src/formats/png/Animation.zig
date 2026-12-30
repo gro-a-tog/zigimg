@@ -26,10 +26,6 @@ pending: ?png.FrameControl = null,
 
 const Animation = @This();
 
-/// The row reader counts the bytes of a row and of a picture in 32 bits, so a canvas of more
-/// bytes than this is refused whatever limit the caller sets.
-const max_canvas_bytes = 1 << 29;
-
 /// Starts the animation that `control` announces on the canvas of `header`.
 /// An animation whose frames would together take more than `max_bytes` bytes is
 /// `error.ImageTooBig`, before anything is allocated.
@@ -41,11 +37,7 @@ pub fn init(header: *const png.HeaderData, control: png.AnimationControl, max_by
     const pixel_size: u64 = if (header.bit_depth == 16) @sizeOf(color.Rgba64) else @sizeOf(color.Rgba32);
     // Neither side of a PNG is over 2^31 - 1, so the product fits
     const pixel_count = @as(u64, header.width) * header.height;
-    if (pixel_count > max_canvas_bytes / pixel_size) {
-        return Image.ReadError.ImageTooBig;
-    }
-    // Under 2^29 bytes 2^32 times, so this product fits too
-    if (pixel_count * pixel_size * control.num_frames > max_bytes) {
+    if (pixel_count *| pixel_size *| control.num_frames > max_bytes) {
         return Image.ReadError.ImageTooBig;
     }
 
@@ -149,11 +141,16 @@ pub fn addFrame(self: *Animation, allocator: std.mem.Allocator, region: *color.P
     }
 }
 
+/// Whether every frame that the animation is to have is there
+pub fn isComplete(self: *const Animation) bool {
+    return self.pending == null and self.frames.items.len == self.control.num_frames;
+}
+
 /// Hands every frame to `animation` and returns the pixels of the first one, which the image
 /// shares with it.
 pub fn finish(self: *Animation, animation: *Image.Animation) Image.ReadError!color.PixelStorage {
     // The last fcTL chunk has no image data, or the acTL chunk announced more frames
-    if (self.pending != null or self.frames.items.len != self.control.num_frames) {
+    if (!self.isComplete()) {
         return Image.ReadError.InvalidData;
     }
 

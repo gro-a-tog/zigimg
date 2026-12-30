@@ -61,6 +61,7 @@ pub const PNG = struct {
         return FormatInterface{
             .formatDetect = formatDetect,
             .readImage = readImage,
+            .readImageOptions = readImageOptions,
             .writeImage = writeImage,
         };
     }
@@ -74,8 +75,14 @@ pub const PNG = struct {
     }
 
     pub fn readImage(allocator: std.mem.Allocator, read_stream: *io.ReadStream) Image.ReadError!Image {
-        var options = DefaultOptions.init(.{});
-        return load(read_stream, allocator, options.get());
+        return readImageOptions(allocator, read_stream, .{});
+    }
+
+    pub fn readImageOptions(allocator: std.mem.Allocator, read_stream: *io.ReadStream, options: Image.ReadOptions) Image.ReadError!Image {
+        var default_options = DefaultOptions.init(.{});
+        var reader_options = default_options.get();
+        reader_options.max_frames = options.max_frames;
+        return load(read_stream, allocator, reader_options);
     }
 
     pub fn writeImage(allocator: std.mem.Allocator, write_stream: *io.WriteStream, image: Image, encoder_options: Image.EncoderOptions) Image.WriteError!void {

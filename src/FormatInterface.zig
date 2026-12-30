@@ -6,8 +6,12 @@ const std = @import("std");
 // mlarouche: Because this is a interface, I use Zig function naming convention instead of the variable naming convention
 formatDetect: *const FormatDetectFn,
 readImage: *const ReadImageFn,
+/// Reads a file of which `Image.ReadOptions` may leave out a part. Null for a
+/// format whose files hold one picture.
+readImageOptions: ?*const ReadImageOptionsFn = null,
 writeImage: *const WriteImageFn,
 
 pub const FormatDetectFn = fn (read_stream: *io.ReadStream) Image.ReadError!bool;
 pub const ReadImageFn = fn (allocator: std.mem.Allocator, read_stream: *io.ReadStream) Image.ReadError!Image;
+pub const ReadImageOptionsFn = fn (allocator: std.mem.Allocator, read_stream: *io.ReadStream, options: Image.ReadOptions) Image.ReadError!Image;
 pub const WriteImageFn = fn (allocator: std.mem.Allocator, write_stream: *io.WriteStream, image: Image, encoder_options: Image.EncoderOptions) Image.WriteError!void;

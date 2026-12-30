@@ -386,7 +386,9 @@ noinline fn loadAnimation(
     var palette = in_palette;
     var data_found = false;
 
-    const control = try Animation.readControl(reader, chunk_process_data.chunk_length);
+    var control = try Animation.readControl(reader, chunk_process_data.chunk_length);
+    const is_cut = control.num_frames > options.max_frames;
+    if (is_cut) control.num_frames = @intCast(options.max_frames);
     var animation = try Animation.init(header, control, options.max_animation_bytes);
     defer animation.deinit(allocator);
 
@@ -431,6 +433,7 @@ noinline fn loadAnimation(
                 defer default_image.deinit(allocator);
 
                 try animation.addFrame(allocator, &default_image);
+                if (is_cut and animation.isComplete()) return animation.finish(image_animation);
             },
             png.Chunks.fcTL.id => {
                 try animation.readFrameControl(reader, chunk.length, !data_found);
@@ -460,6 +463,7 @@ noinline fn loadAnimation(
                 defer frame_data.deinit(allocator);
 
                 try animation.addFrame(allocator, &frame_data);
+                if (is_cut and animation.isComplete()) return animation.finish(image_animation);
             },
             png.Chunks.PLTE.id => {
                 try readPalette(read_stream, header, options, chunk_process_data, &palette, data_found);
@@ -1236,12 +1240,16 @@ pub const ReaderOptions = struct {
     /// Default is no processors so they are not even compiled in if not used.
     processors: []ReaderProcessor = &[_]ReaderProcessor{},
 
-    /// An animated PNG whose frames would together take more bytes than this is rejected
-    /// as invalid before any frame is allocated, which bounds the memory a damaged or
+    /// An animated PNG whose frames would together take more bytes than this is
+    /// `error.ImageTooBig` before any frame is allocated, which bounds the memory a damaged or
     /// hostile file can claim: a file of a few hundred bytes can announce any number of
     /// frames of any size. A frame takes 4 bytes a pixel of the whole image, or 8 when
     /// the bit depth is 16.
-    max_animation_bytes: u64 = 1 << 30,
+    max_animation_bytes: u64 = Image.max_pixel_bytes,
+
+    /// How many frames of an animated PNG are read, one or more. The rest is
+    /// not, and does not count toward `max_animation_bytes`.
+    max_frames: usize = std.math.maxInt(usize),
 
     pub fn init(temp_allocator: std.mem.Allocator) ReaderOptions {
         return .{ .temp_allocator = temp_allocator };

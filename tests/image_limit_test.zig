@@ -1,4 +1,5 @@
-//! Headers that ask for more memory than any picture may take.
+//! Files that ask for more memory than any picture may take, and reading a part
+//! of them.
 const std = @import("std");
 const zigimg = @import("zigimg");
 const Image = zigimg.Image;
@@ -53,4 +54,53 @@ test "a small file of 65535 by 65535 pixels takes no memory" {
         try std.testing.expectError(error.ImageTooBig, Image.fromMemory(failing.allocator(), bytes));
         try std.testing.expect(failing.allocated_bytes < 1 << 20);
     }
+}
+
+test "the first frames of an animation are those of the whole" {
+    const gpa = std.testing.allocator;
+    for ([_][]const u8{
+        @embedFile("fixtures/small/animation.gif"),
+        @embedFile("fixtures/png/animation_16x12.png"),
+        @embedFile("fixtures/webp/animation_64x48.webp"),
+        @embedFile("fixtures/jxl/animation_2x2.jxl"),
+        @embedFile("fixtures/small/animation.pam"),
+    }, 0..) |bytes, i| {
+        errdefer std.debug.print("in the file {d}\n", .{i});
+        var whole = try Image.fromMemory(gpa, bytes);
+        defer whole.deinit(gpa);
+        const frames = whole.animation.frames.items;
+        try std.testing.expect(frames.len > 2);
+
+        for ([_]usize{ 1, 2, frames.len + 1 }) |max_frames| {
+            var part = try Image.fromMemoryOptions(gpa, bytes, .{ .max_frames = max_frames });
+            defer part.deinit(gpa);
+            try std.testing.expectEqual(whole.width, part.width);
+            try std.testing.expectEqual(whole.height, part.height);
+            // One picture of a PAM file is no animation
+            try std.testing.expectEqual(@min(max_frames, frames.len), @max(part.animation.frames.items.len, 1));
+            try std.testing.expectEqualSlices(u8, whole.rawBytes(), part.rawBytes());
+            for (part.animation.frames.items, frames[0..part.animation.frames.items.len]) |*frame, *expected| {
+                try std.testing.expectEqual(expected.duration, frame.duration);
+                try std.testing.expectEqualSlices(u8, expected.pixels.asConstBytes(), frame.pixels.asConstBytes());
+            }
+        }
+
+        // The end of the file does not matter for the first frame
+        var cut = try Image.fromMemoryOptions(gpa, bytes[0 .. bytes.len - 9], .{ .max_frames = 1 });
+        cut.deinit(gpa);
+    }
+}
+
+test "the limit counts the frames that are read" {
+    const gpa = std.testing.allocator;
+    const original = @embedFile("fixtures/png/animation_16x12.png");
+    var bytes = original.*;
+    const control = std.mem.indexOf(u8, &bytes, "acTL").?;
+    std.mem.writeInt(u32, bytes[control + 4 ..][0..4], std.math.maxInt(u32), .big);
+    std.mem.writeInt(u32, bytes[control + 12 ..][0..4], std.hash.Crc32.hash(bytes[control..][0..12]), .big);
+    try std.testing.expectError(error.ImageTooBig, Image.fromMemory(gpa, &bytes));
+
+    var first = try Image.fromMemoryOptions(gpa, &bytes, .{ .max_frames = 1 });
+    defer first.deinit(gpa);
+    try std.testing.expectEqual(1, first.animation.frames.items.len);
 }

@@ -101,6 +101,10 @@ magick("rgb", "rgb.ppm", *TRUE)
 magick("gray", "gray_text.pgm", *GRAYSCALE, "-compress", "None")
 magick("bilevel", "bilevel.pbm", *BILEVEL)
 
+FRAMES = ["-size", f"{WIDTH}x{HEIGHT}", "-depth", "8", "rgba:palette.rgba", "rgba:bilevel.rgba", "rgba:palette.rgba"]
+subprocess.run(["magick", "-delay", "10", *FRAMES, "-loop", "0", "animation.gif"], check=True)
+subprocess.run(["magick", *FRAMES, "animation.pam"], check=True)
+
 
 def rows(values, size):
     return [values[i : i + size] for i in range(0, len(values), size)]

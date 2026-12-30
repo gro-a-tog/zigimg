@@ -82,6 +82,13 @@ pub const ConvertError = Error ||
     std.mem.Allocator.Error ||
     error{ NoConversionAvailable, NoConversionNeeded, QuantizeError };
 
+/// What to read of a file.
+pub const ReadOptions = struct {
+    /// How many frames of an animation are read, one or more. The rest of the
+    /// file is left alone, and does not count toward `max_pixel_bytes`.
+    max_frames: usize = std.math.maxInt(usize),
+};
+
 pub const AnimationLoopInfinite = -1;
 
 /// The most bytes that the pixels of a file may take, all of its frames
@@ -199,14 +206,24 @@ pub fn fromFilePath(allocator: std.mem.Allocator, io_instance: std.Io, file_path
 
 /// Load an image from a standard library std.fs.File
 pub fn fromFile(allocator: std.mem.Allocator, io_instance: std.Io, file: std.Io.File, read_buffer: []u8) !Image {
+    return fromFileOptions(allocator, io_instance, file, read_buffer, .{});
+}
+
+/// Load an image from a standard library std.fs.File, as far as `options` says
+pub fn fromFileOptions(allocator: std.mem.Allocator, io_instance: std.Io, file: std.Io.File, read_buffer: []u8, options: ReadOptions) !Image {
     var read_stream = io.ReadStream.initFile(io_instance, file, read_buffer);
-    return internalRead(allocator, &read_stream);
+    return internalRead(allocator, &read_stream, options);
 }
 
 /// Load an image from a memory buffer
 pub fn fromMemory(allocator: std.mem.Allocator, buffer: []const u8) !Image {
+    return fromMemoryOptions(allocator, buffer, .{});
+}
+
+/// Load an image from a memory buffer, as far as `options` says
+pub fn fromMemoryOptions(allocator: std.mem.Allocator, buffer: []const u8, options: ReadOptions) !Image {
     var read_stream = io.ReadStream.initMemory(buffer);
-    return internalRead(allocator, &read_stream);
+    return internalRead(allocator, &read_stream, options);
 }
 
 /// Create an Image from a raw memory stream.
@@ -395,9 +412,13 @@ fn internalDetectFormat(read_stream: *io.ReadStream) !Format {
     return Error.Unsupported;
 }
 
-fn internalRead(allocator: std.mem.Allocator, read_stream: *io.ReadStream) !Image {
+fn internalRead(allocator: std.mem.Allocator, read_stream: *io.ReadStream, options: ReadOptions) !Image {
+    std.debug.assert(options.max_frames > 0);
     const format_interface = try findImageInterfaceFromStream(read_stream);
 
+    if (format_interface.readImageOptions) |readImageOptions| {
+        return try readImageOptions(allocator, read_stream, options);
+    }
     return try format_interface.readImage(allocator, read_stream);
 }
 
