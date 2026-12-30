@@ -647,7 +647,7 @@ pub const GIF = struct {
             const pixel_count = @as(usize, sub_image.image_descriptor.height) * @as(usize, sub_image.image_descriptor.width);
             context.pixel_count += pixel_count;
             if (context.pixel_count > Image.max_pixel_bytes) {
-                return Image.ReadError.InvalidData;
+                return Image.ReadError.ImageTooBig;
             }
 
             const pixels = try gif_arena_allocator.alloc(u8, pixel_count);
@@ -698,7 +698,7 @@ pub const GIF = struct {
 
         const frame_size = @as(u64, self.header.width) * self.header.height * final_pixel_format.pixelStride();
         if (frame_size * @max(self.frames.items.len, 1) > Image.max_pixel_bytes) {
-            return Image.ReadError.InvalidData;
+            return Image.ReadError.ImageTooBig;
         }
 
         if (self.frames.items.len == 0) {

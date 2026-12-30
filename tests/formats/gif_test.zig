@@ -1155,10 +1155,10 @@ test "Free what was read of a GIF when an allocation fails" {
 test "Refuse a GIF of more memory than its limit" {
     const gpa = std.testing.allocator;
     const picture = "\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00\x3b";
-    try std.testing.expectError(error.InvalidData, zigimg.Image.fromMemory(gpa, "GIF89a\xff\xff\xff\xff\x80\x00\x00\x00\xff\x00\xff\x00\x00" ++ picture));
+    try std.testing.expectError(error.ImageTooBig, zigimg.Image.fromMemory(gpa, "GIF89a\xff\xff\xff\xff\x80\x00\x00\x00\xff\x00\xff\x00\x00" ++ picture));
     // A picture on the canvas can ask for as much
     const canvas = "GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\xff\x00\xff\x00\x00";
-    try std.testing.expectError(error.InvalidData, zigimg.Image.fromMemory(gpa, canvas ++ "\x2c\x00\x00\x00\x00\xff\xff\xff\xff\x00\x02\x02\x44\x01\x00\x3b"));
+    try std.testing.expectError(error.ImageTooBig, zigimg.Image.fromMemory(gpa, canvas ++ "\x2c\x00\x00\x00\x00\xff\xff\xff\xff\x00\x02\x02\x44\x01\x00\x3b"));
     // A value of more bits than a code has
     try std.testing.expectError(error.InvalidData, zigimg.Image.fromMemory(gpa, canvas ++ "\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x0c\x02\x44\x01\x00\x3b"));
 }

@@ -69,7 +69,7 @@ pub const Error = error{
 pub const ReadError = Error ||
     std.mem.Allocator.Error ||
     io.ReadStream.Error ||
-    error{ EndOfStream, StreamTooLong, InvalidData };
+    error{ EndOfStream, StreamTooLong, InvalidData, ImageTooBig };
 
 pub const WriteError = Error ||
     std.mem.Allocator.Error ||
@@ -88,14 +88,15 @@ pub const AnimationLoopInfinite = -1;
 /// together. A file of a few bytes can announce any size.
 pub const max_pixel_bytes = 1 << 30;
 
-/// Returns how many pixels a picture of `width` by `height` has. It is
-/// `error.InvalidData` where it has none, or where `frame_count` such pictures
-/// in `format` take more than `max_pixel_bytes`.
-pub fn countPixels(width: usize, height: usize, format: PixelFormat, frame_count: usize) error{InvalidData}!usize {
-    const count = std.math.mul(usize, width, height) catch return error.InvalidData;
-    const frame_size = std.math.mul(usize, count, format.pixelStride()) catch return error.InvalidData;
-    const size = std.math.mul(usize, frame_size, frame_count) catch return error.InvalidData;
-    if (count == 0 or size > max_pixel_bytes) return error.InvalidData;
+/// Returns how many pixels a picture of `width` by `height` has. A picture
+/// without any is `error.InvalidData`, and one of which `frame_count` frames in
+/// `format` take more than `max_pixel_bytes` is `error.ImageTooBig`.
+pub fn countPixels(width: usize, height: usize, format: PixelFormat, frame_count: usize) error{ InvalidData, ImageTooBig }!usize {
+    if (width == 0 or height == 0) return error.InvalidData;
+    const count = std.math.mul(usize, width, height) catch return error.ImageTooBig;
+    const frame_size = std.math.mul(usize, count, format.pixelStride()) catch return error.ImageTooBig;
+    const size = std.math.mul(usize, frame_size, frame_count) catch return error.ImageTooBig;
+    if (size > max_pixel_bytes) return error.ImageTooBig;
     return count;
 }
 

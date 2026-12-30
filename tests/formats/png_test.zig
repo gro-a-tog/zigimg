@@ -1154,7 +1154,7 @@ test "Refuse a PNG of more memory than its limit" {
         std.mem.writeInt(u32, bytes[16..20], size[0], .big);
         std.mem.writeInt(u32, bytes[20..24], size[1], .big);
         mendChecksums(&bytes);
-        try std.testing.expectError(error.InvalidData, zigimg.Image.fromMemory(std.testing.allocator, &bytes));
+        try std.testing.expectError(error.ImageTooBig, zigimg.Image.fromMemory(std.testing.allocator, &bytes));
     }
 }
 

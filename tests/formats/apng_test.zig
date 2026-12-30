@@ -786,7 +786,7 @@ test "APNG: an animation over the limit is rejected before it allocates" {
     // With an allocator that never gives memory, the error is the limit's
     options.max_animation_bytes = 31;
     read_stream = zigimg.io.ReadStream.initMemory(file);
-    try helpers.expectError(png.load(&read_stream, std.testing.failing_allocator, options), Image.ReadError.InvalidData);
+    try helpers.expectError(png.load(&read_stream, std.testing.failing_allocator, options), Image.ReadError.ImageTooBig);
 }
 
 test "APNG: a small file that announces a huge animation is rejected before it allocates" {
@@ -811,7 +811,7 @@ test "APNG: a small file that announces a huge animation is rejected before it a
 
         var read_stream = zigimg.io.ReadStream.initMemory(file);
         var default_options = png.DefaultOptions.init(.{});
-        try helpers.expectError(png.load(&read_stream, std.testing.failing_allocator, default_options.get()), Image.ReadError.InvalidData);
+        try helpers.expectError(png.load(&read_stream, std.testing.failing_allocator, default_options.get()), Image.ReadError.ImageTooBig);
     }
 }
 

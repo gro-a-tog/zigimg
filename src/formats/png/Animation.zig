@@ -31,8 +31,8 @@ const Animation = @This();
 const max_canvas_bytes = 1 << 29;
 
 /// Starts the animation that `control` announces on the canvas of `header`.
-/// An animation whose frames would together take more than `max_bytes` bytes is refused as
-/// invalid, before anything is allocated.
+/// An animation whose frames would together take more than `max_bytes` bytes is
+/// `error.ImageTooBig`, before anything is allocated.
 pub fn init(header: *const png.HeaderData, control: png.AnimationControl, max_bytes: u64) Image.ReadError!Animation {
     if (control.num_frames == 0) {
         return Image.ReadError.InvalidData;
@@ -42,11 +42,11 @@ pub fn init(header: *const png.HeaderData, control: png.AnimationControl, max_by
     // Neither side of a PNG is over 2^31 - 1, so the product fits
     const pixel_count = @as(u64, header.width) * header.height;
     if (pixel_count > max_canvas_bytes / pixel_size) {
-        return Image.ReadError.InvalidData;
+        return Image.ReadError.ImageTooBig;
     }
     // Under 2^29 bytes 2^32 times, so this product fits too
     if (pixel_count * pixel_size * control.num_frames > max_bytes) {
-        return Image.ReadError.InvalidData;
+        return Image.ReadError.ImageTooBig;
     }
 
     return .{ .header = header, .control = control };
