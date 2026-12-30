@@ -9,6 +9,7 @@ const utils = @import("../utils.zig");
 pub const CompressionFlag = enum(u8) {
     uncompressed = 0x0,
     rle = 0x1,
+    _,
 };
 
 pub const Dimensions = enum(u16) {
@@ -18,6 +19,7 @@ pub const Dimensions = enum(u16) {
     single_channel = 0x2,
     // multi channel bitmap, size = z_size
     multi_channel = 0x3,
+    _,
 };
 
 pub const SgiPixelFormat = enum(u32) {
@@ -29,6 +31,7 @@ pub const SgiPixelFormat = enum(u32) {
     need_cmap = 0x2,
     // image is cmap-only
     cmap_only = 0x3,
+    _,
 };
 
 const Header = extern struct {
@@ -86,21 +89,30 @@ pub const SGI = struct {
     }
 
     pub fn pixelFormat(self: *SGI) Image.Error!PixelFormat {
+        const is_wide = switch (self.header.bytes_per_channel) {
+            1 => false,
+            2 => true,
+            else => return Image.Error.Unsupported,
+        };
         switch (self.header.pixel_format) {
             .normal => {
                 switch (self.header.dimension) {
                     .multi_channel => switch (self.header.z_size) {
-                        3 => return if (self.header.bytes_per_channel == 1) .rgb24 else .rgb48,
-                        4 => return if (self.header.bytes_per_channel == 1) .rgba32 else .rgba64,
+                        3 => return if (is_wide) .rgb48 else .rgb24,
+                        4 => return if (is_wide) .rgba64 else .rgba32,
                         else => return Image.Error.Unsupported,
                     },
-                    // TODO: add support for 16-bit channel ie: grayscale16
-                    .single_channel => return .grayscale8,
+                    .single_channel => return if (is_wide) .grayscale16 else .grayscale8,
                     else => return Image.Error.Unsupported,
                 }
             },
             else => return Image.Error.Unsupported,
         }
+    }
+
+    /// The header of a single channel picture may hold any `z_size`.
+    fn channelCount(self: *SGI) usize {
+        return if (self.header.dimension == .multi_channel) self.header.z_size else 1;
     }
 
     pub fn writeImage(allocator: std.mem.Allocator, write_stream: *io.WriteStream, image: Image, encoder_options: Image.EncoderOptions) Image.WriteError!void {
@@ -125,6 +137,8 @@ pub const SGI = struct {
         return result;
     }
 
+    /// Fills `buffer` with the channels one after the other, each with its lines
+    /// from the bottom up. What a compressed line leaves out is zero.
     pub fn uncompressBitmap(
         self: *SGI,
         allocator: std.mem.Allocator,
@@ -134,98 +148,63 @@ pub const SGI = struct {
         const reader = read_stream.reader();
 
         switch (self.header.compression) {
-            .uncompressed => _ = try reader.readSliceAll(buffer[0..]),
+            .uncompressed => try reader.readSliceAll(buffer),
             .rle => {
-                const image_width = self.width();
-                const image_height = self.height();
+                const line_count = self.height() * self.channelCount();
 
-                // read both data tables first
-                const tables_buffer: []u8 = try allocator.alloc(u8, self.header.y_size * self.header.z_size * 2 * 4);
-                defer allocator.free(tables_buffer);
+                // Where each line starts in the file, and then how long each is
+                const tables: []u8 = try allocator.alloc(u8, line_count * 2 * @sizeOf(u32));
+                defer allocator.free(tables);
+                try reader.readSliceAll(tables);
+                const offsets = tables[0 .. line_count * @sizeOf(u32)];
+                const sizes = tables[line_count * @sizeOf(u32) ..];
 
-                _ = try reader.readSliceAll(tables_buffer[0..]);
-
-                const offsets: []u32 = @as(*const []u32, @ptrCast(&tables_buffer[0 .. self.header.y_size * self.header.z_size * 4])).*[0 .. self.header.y_size * self.header.z_size];
-
-                const sizes: []u32 = @as(*const []u32, @ptrCast(&tables_buffer[self.header.y_size * self.header.z_size * 4 ..])).*[0 .. self.header.y_size * self.header.z_size];
-
-                // then read compressed_data that's following the tables
-                const data_buffer: []u8 = try allocator.alloc(
+                const data_start = Header.magic_number.len + Header.size + tables.len;
+                const data: []u8 = try allocator.alloc(
                     u8,
                     std.math.cast(usize, try read_stream.getEndPos() - read_stream.getPos()) orelse return Image.ReadError.StreamTooLong,
                 );
-                defer allocator.free(data_buffer);
+                defer allocator.free(data);
+                try reader.readSliceAll(data);
 
-                const data_start = 512 + tables_buffer.len;
-
-                _ = try reader.readSliceAll(data_buffer[0..]);
-
-                if (self.header.bytes_per_channel == 1) {
-                    for (0..self.header.z_size) |z| {
-                        for (z * image_height..(z * image_height) + image_height) |index| {
-                            const offset = offsets[index];
-                            var scanline_offset = std.mem.bigToNative(u32, offset) - data_start;
-                            const scanline_size = std.mem.bigToNative(u32, sizes[index]);
-                            const max_offset = scanline_offset + scanline_size;
-                            var pixel_pos = index * image_width;
-                            while (scanline_offset < max_offset) {
-                                const run_count = data_buffer[scanline_offset];
-                                scanline_offset += 1;
-                                if (run_count & 128 == 128) {
-                                    // copy run_count items from stream to output
-                                    for (0..run_count & 127) |_| {
-                                        buffer[pixel_pos] = data_buffer[scanline_offset];
-                                        pixel_pos += 1;
-                                        scanline_offset += 1;
-                                    }
-                                } else if (run_count > 0) {
-                                    const value = data_buffer[scanline_offset];
-                                    scanline_offset += 1;
-                                    for (0..run_count) |_| {
-                                        buffer[pixel_pos] = value;
-                                        pixel_pos += 1;
-                                    }
-                                } else break;
-                            }
-                        }
-                    }
-                } else {
-                    // 16-bit per channel
-                    for (0..self.header.z_size) |z| {
-                        for (z * image_height..(z * image_height) + image_height) |index| {
-                            const offset = offsets[index];
-                            var scanline_offset = std.mem.bigToNative(u32, offset) - data_start;
-                            const scanline_size = std.mem.bigToNative(u32, sizes[index]);
-                            const max_offset = scanline_offset + scanline_size;
-                            var pixel_pos = index * image_width * 2;
-                            while (scanline_offset < max_offset) {
-                                // get low order byte: rle command is also stored as 16-bit,
-                                // just like the compressed data
-                                const run_count = data_buffer[scanline_offset + 1];
-                                scanline_offset += 2;
-                                if (run_count & 128 == 128) {
-                                    // copy run_count items from stream to output
-                                    for (0..run_count & 127) |_| {
-                                        buffer[pixel_pos] = data_buffer[scanline_offset];
-                                        buffer[pixel_pos + 1] = data_buffer[scanline_offset + 1];
-                                        pixel_pos += 2;
-                                        scanline_offset += 2;
-                                    }
-                                } else if (run_count > 0) {
-                                    const hi_byte = data_buffer[scanline_offset];
-                                    const low_byte = data_buffer[scanline_offset + 1];
-                                    scanline_offset += 2;
-                                    for (0..run_count) |_| {
-                                        buffer[pixel_pos] = hi_byte;
-                                        buffer[pixel_pos + 1] = low_byte;
-                                        pixel_pos += 2;
-                                    }
-                                } else break;
-                            }
-                        }
-                    }
+                @memset(buffer, 0);
+                const line_size = buffer.len / line_count;
+                for (0..line_count) |index| {
+                    const offset = std.mem.readInt(u32, offsets[index * 4 ..][0..4], .big);
+                    const size = std.mem.readInt(u32, sizes[index * 4 ..][0..4], .big);
+                    if (offset < data_start or offset - data_start > data.len) return Image.ReadError.InvalidData;
+                    const source = data[offset - data_start ..];
+                    if (size > source.len) return Image.ReadError.InvalidData;
+                    try uncompressLine(source[0..size], buffer[index * line_size ..][0..line_size], self.header.bytes_per_channel);
                 }
             },
+            _ => return Image.Error.Unsupported,
+        }
+    }
+
+    /// Unpacks the packets of `source` into `line`, whose samples take
+    /// `sample_size` bytes each.
+    fn uncompressLine(source: []const u8, line: []u8, sample_size: usize) error{InvalidData}!void {
+        var from: usize = 0;
+        var to: usize = 0;
+        while (source.len - from >= sample_size) {
+            // A packet starts with a whole sample, whose low byte tells its kind
+            const packet = source[from + sample_size - 1];
+            from += sample_size;
+            const size = @as(usize, packet & 0x7f) * sample_size;
+            if (size == 0) return;
+            if (size > line.len - to) return error.InvalidData;
+            const run = line[to..][0..size];
+            to += size;
+            if (packet & 0x80 != 0) {
+                if (size > source.len - from) return error.InvalidData;
+                @memcpy(run, source[from..][0..size]);
+                from += size;
+            } else {
+                if (sample_size > source.len - from) return error.InvalidData;
+                for (run, 0..) |*byte, index| byte.* = source[from + index % sample_size];
+                from += sample_size;
+            }
         }
     }
 
@@ -245,64 +224,33 @@ pub const SGI = struct {
 
         const image_width = self.width();
         const image_height = self.height();
-        const bytes_per_channel = self.header.bytes_per_channel;
-        const pixel_size = self.header.z_size * bytes_per_channel;
-
-        var pixels = try color.PixelStorage.init(allocator, pixel_format, image_width * image_height);
+        const pixel_count = try Image.countPixels(image_width, image_height, pixel_format, 1);
+        var pixels = try color.PixelStorage.init(allocator, pixel_format, pixel_count);
         errdefer pixels.deinit(allocator);
 
-        const buffer_size = pixel_size * image_width * image_height;
-        const buffer: []u8 = try allocator.alloc(u8, buffer_size);
+        const buffer: []u8 = try allocator.alloc(u8, pixel_count * self.channelCount() * self.header.bytes_per_channel);
         defer allocator.free(buffer);
 
         try self.uncompressBitmap(allocator, read_stream, buffer);
 
-        // channel_size in pixels, not in bytes
-        const channel_size = image_height * image_width;
-
         switch (pixels) {
-            .rgba32 => |storage| {
+            inline .grayscale8, .grayscale16, .rgb24, .rgb48, .rgba32, .rgba64 => |storage| {
+                const Pixel = @typeInfo(@TypeOf(storage)).pointer.child;
+                const channels: []const []const u8 = comptime if (@hasField(Pixel, "value"))
+                    &.{"value"}
+                else if (@hasField(Pixel, "a"))
+                    &.{ "r", "g", "b", "a" }
+                else
+                    &.{ "r", "g", "b" };
                 for (0..image_height) |y| {
-                    for (0..image_width) |x| {
-                        // scanlines are stored bottom-up in sgi files
-                        const offset = (image_height - y - 1) * image_width + x;
-                        storage[y * image_width + x] = color.Rgba32{ .r = buffer[offset], .g = buffer[offset + channel_size], .b = buffer[offset + channel_size * 2], .a = buffer[offset + channel_size * 3] };
-                    }
-                }
-            },
-            .rgba64 => |storage| {
-                const u16_buffer: []u16 = @as(*const []u16, @ptrCast(&buffer[0..])).*;
-                for (0..image_height) |y| {
-                    for (0..image_width) |x| {
-                        const offset = (image_height - y - 1) * image_width + x;
-                        storage[y * image_width + x] = color.Rgba64{ .r = std.mem.bigToNative(u16, u16_buffer[offset]), .g = std.mem.bigToNative(u16, u16_buffer[offset + channel_size]), .b = std.mem.bigToNative(u16, u16_buffer[offset + channel_size * 2]), .a = std.mem.bigToNative(u16, buffer[offset + channel_size * 3]) };
-                    }
-                }
-            },
-            .rgb48 => |storage| {
-                const u16_buffer: []u16 = @as(*const []u16, @ptrCast(&buffer[0..])).*;
-                for (0..image_height) |y| {
-                    for (0..image_width) |x| {
-                        const offset = (image_height - y - 1) * image_width + x;
-                        storage[y * image_width + x] = color.Rgb48{ .r = std.mem.bigToNative(u16, u16_buffer[offset]), .g = std.mem.bigToNative(u16, u16_buffer[offset + channel_size]), .b = std.mem.bigToNative(u16, u16_buffer[offset + channel_size * 2]) };
-                    }
-                }
-            },
-            .rgb24 => |storage| {
-                for (0..image_height) |y| {
-                    for (0..image_width) |x| {
-                        // scanlines are stored bottom-up in sgi files
-                        const offset = (image_height - y - 1) * image_width + x;
-                        storage[y * image_width + x] = color.Rgb24{ .r = buffer[offset], .g = buffer[offset + channel_size], .b = buffer[offset + channel_size * 2] };
-                    }
-                }
-            },
-            .grayscale8 => |storage| {
-                for (0..image_height) |y| {
-                    for (0..image_width) |x| {
-                        // scanlines are stored bottom-up in sgi files
-                        const offset = (image_height - y - 1) * image_width + x;
-                        storage[y * image_width + x].value = buffer[offset];
+                    // scanlines are stored bottom-up in sgi files
+                    const line_start = (image_height - y - 1) * image_width;
+                    for (storage[y * image_width ..][0..image_width], line_start..) |*pixel, offset| {
+                        inline for (channels, 0..) |field_name, channel| {
+                            const Sample = @FieldType(Pixel, field_name);
+                            const start = (channel * pixel_count + offset) * @sizeOf(Sample);
+                            @field(pixel, field_name) = std.mem.readInt(Sample, buffer[start..][0..@sizeOf(Sample)], .big);
+                        }
                     }
                 }
             },

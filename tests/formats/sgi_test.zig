@@ -225,3 +225,18 @@ test "SGI 32-bit RGBA rle compressed" {
         try helpers.expectEq(pixels.rgba32[index].to.u32Rgb(), hex_color);
     }
 }
+
+test "SGI: small pictures read whole, damaged and without memory" {
+    try helpers.expectSmall(&.{
+        .{ "gray.sgi", "gray" },
+        .{ "gray_rle.sgi", "gray" },
+        .{ "rgb.sgi", "rgb" },
+        .{ "rgb_rle.sgi", "rgb" },
+        .{ "rgba.sgi", "rgba" },
+        .{ "rgba_rle.sgi", "rgba" },
+        .{ "deep.sgi", "rgb" },
+        .{ "deep_rle.sgi", "rgb" },
+        .{ "gray_deep.sgi", "gray" },
+        .{ "gray_deep_rle.sgi", "gray" },
+    });
+}
