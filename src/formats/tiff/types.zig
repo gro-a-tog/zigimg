@@ -117,6 +117,8 @@ pub const BitmapDescriptor = struct {
         if (self.planar_configuration != 1 and self.samples_per_pixel > 1) return Image.Error.Unsupported;
         if (self.predictor != 1 and self.predictor != 2) return Image.Error.Unsupported;
         if (self.samples_per_pixel != self.bits_per_sample.data.len) return Image.Error.Unsupported;
+        // gray and palette pictures with more channels are not supported
+        if (self.photometric_interpretation != 2 and self.samples_per_pixel != 1) return Image.Error.Unsupported;
 
         // only raw, packbits, lzw and ccitt_rle compression supported for now
         switch (self.compression) {
