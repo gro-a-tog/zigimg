@@ -247,22 +247,20 @@ pub const Decoder = struct {
         var current_row: usize = 0;
         var code_length: u8 = 0;
         var code: u13 = 0;
-        var decoded_bits: u16 = 0;
-        var bits_read: u16 = 0;
 
         while (current_row < max_row) {
             var pixels_to_decode = self.width;
             // Max code_length is 13 bits long
             while (pixels_to_decode > 0 and code_length < 14) {
                 code <<= 1;
-                code |= try bit_reader.readBits(u1, 1, &bits_read);
+                code |= try bit_reader.readBitsNoEof(u1, 1);
                 code_length += 1;
 
                 const run_length = self.get_run_length(code, code_length);
 
                 if (run_length != null) {
+                    if (run_length.? > pixels_to_decode) return Image.ReadError.InvalidData;
                     pixels_to_decode -= run_length.?;
-                    decoded_bits += code_length;
                     for (0..run_length.?) |_| {
                         _ = try bit_writer.writeBits(if (self.current_color == .white) @as(u1, self.white_value) else @as(u1, self.white_value ^ 1), 1);
                     }
@@ -275,11 +273,9 @@ pub const Decoder = struct {
                 }
             }
             current_row += 1;
-            const bits_remainder: u16 = decoded_bits % 8;
-            // Align to byte boundary
-            if (bits_remainder > 0) {
-                _ = try bit_reader.readBits(u1, 8 - bits_remainder, &bits_read);
-            }
+            // Every row starts at a byte boundary
+            bit_reader.alignToByte();
+            try bit_writer.flushBits();
 
             // malfornmed file
             if (pixels_to_decode != 0) {

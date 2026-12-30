@@ -605,3 +605,15 @@ test "TIFF/LE RGBA Deflate" {
         try helpers.expectEq(pixels.rgba32[index].to.u32Rgb(), hex_color);
     }
 }
+
+test "TIFF: small pictures read whole, damaged and without memory" {
+    try helpers.expectSmall(&.{
+        .{ "bilevel.tiff", "bilevel" },
+        .{ "bilevel_lzw.tiff", "bilevel" },
+        .{ "gray.tiff", "gray" },
+        .{ "palette.tiff", "palette" },
+        .{ "rgb.tiff", "rgb" },
+        .{ "rgb_be.tiff", "rgb" },
+        .{ "rgba.tiff", "rgba" },
+    });
+}

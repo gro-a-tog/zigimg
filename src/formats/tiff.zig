@@ -62,23 +62,6 @@ pub const TIFF = struct {
                 .compression => {
                     bitmap.compression = @fromBackingInt(@intCast(tag.toShort(endianess)));
                 },
-                .color_map => {
-                    // get color_map data: TIFF stores components as 16-bit values
-                    // and stores each component first.
-                    // RRRRRRRRRR
-                    // GGGGGGGGGG
-                    // BBBBBBBBBB
-                    const palette = try tag.readTagData(allocator, read_stream, endianess);
-                    defer allocator.free(palette);
-                    const num_colors: u16 = std.math.pow(u16, 2, bitmap.bits_per_sample.data[0]);
-
-                    var color_map = &bitmap.color_map;
-                    color_map.resize(num_colors);
-                    for (0..num_colors) |color_index| {
-                        // TIFF colors are stored as 16-bit components
-                        color_map.data[color_index] = color.Rgba32.from.rgb(@truncate(palette[color_index] / 256), @truncate(palette[color_index + num_colors] / 256), @truncate(palette[color_index + num_colors * 2] / 256));
-                    }
-                },
                 .strip_byte_counts => {
                     bitmap.strip_byte_counts = try tag.readTagData(allocator, read_stream, endianess);
                 },
@@ -100,12 +83,15 @@ pub const TIFF = struct {
                 .new_subfile_type => {
                     bitmap.new_subfile_type = tag.toLong();
                 },
+                .fill_order => {
+                    bitmap.fill_order = tag.toShort(endianess);
+                },
                 .bits_per_sample => {
                     var bits_per_sample = &bitmap.bits_per_sample;
-                    bits_per_sample.resize(tag.data_count);
                     switch (tag.data_count) {
                         1 => bits_per_sample.data[0] = tag.toShort(endianess),
                         3, 4 => {
+                            bits_per_sample.resize(tag.data_count);
                             const components_bits_per_sample = try tag.readTagData(allocator, read_stream, endianess);
                             defer allocator.free(components_bits_per_sample);
                             for (0..tag.data_count) |index| {
@@ -117,9 +103,11 @@ pub const TIFF = struct {
                 },
                 .extra_samples => {
                     var extra_samples = &bitmap.extra_samples;
-                    extra_samples.resize(tag.data_count);
                     switch (tag.data_count) {
-                        1 => extra_samples.data[0] = tag.toShort(endianess),
+                        1 => {
+                            extra_samples.resize(1);
+                            extra_samples.data[0] = tag.toShort(endianess);
+                        },
                         else => return Image.Error.Unsupported,
                     }
                 },
@@ -140,6 +128,27 @@ pub const TIFF = struct {
                 },
             }
         }
+
+        // The size of the color map depends on another tag
+        if (tags_map.get(.color_map)) |tag| {
+            // get color_map data: TIFF stores components as 16-bit values
+            // and stores each component first.
+            // RRRRRRRRRR
+            // GGGGGGGGGG
+            // BBBBBBBBBB
+            const palette = try tag.readTagData(allocator, read_stream, endianess);
+            defer allocator.free(palette);
+            const bits = bitmap.bits_per_sample.data[0];
+            if (bits > 8) return Image.Error.Unsupported;
+            const num_colors = @as(usize, 1) << @intCast(bits);
+            if (palette.len < num_colors * 3) return Image.ReadError.InvalidData;
+
+            bitmap.color_map.resize(num_colors);
+            for (bitmap.color_map.data, 0..) |*entry, color_index| {
+                // TIFF colors are stored as 16-bit components
+                entry.* = color.Rgba32.from.rgb(@truncate(palette[color_index] / 256), @truncate(palette[color_index + num_colors] / 256), @truncate(palette[color_index + num_colors * 2] / 256));
+            }
+        }
     }
 
     pub fn uncompressDeflate(_: *TIFF, read_stream: *io.ReadStream, dest_buffer: []u8) !void {
@@ -155,6 +164,8 @@ pub const TIFF = struct {
     }
 
     pub fn uncompressLZW(_: *TIFF, allocator: std.mem.Allocator, read_stream: *io.ReadStream, dest_buffer: []u8, compressed_length: u32) !void {
+        if (compressed_length > try read_stream.getEndPos() -| read_stream.getPos()) return Image.ReadError.InvalidData;
+
         // Read compressed data into a temporary buffer first.
         // This ensures we don't read beyond the strip boundary, which can happen
         // when the LZW stream doesn't end exactly at the expected position.
@@ -192,132 +203,69 @@ pub const TIFF = struct {
         };
     }
 
-    pub fn calRowByteSize(self: *TIFF) !usize {
-        const bitmap = &self.bitmap;
-        var total_bits: usize = 0;
-
-        for (0..bitmap.samples_per_pixel) |index| {
-            total_bits += bitmap.bits_per_sample.data[index];
-        }
-
-        if (total_bits == 1) {
-            return bitmap.image_width >> 3;
-        } else if (total_bits >= 8) {
-            return bitmap.image_width * (total_bits / 8);
-        }
-
-        return Image.Error.Unsupported;
+    fn calRowByteSize(image_width: usize, pixel_format: PixelFormat) usize {
+        return if (pixel_format == .grayscale1) (image_width + 7) / 8 else image_width * pixel_format.pixelStride();
     }
 
+    /// Reads the picture strip by strip. What a strip leaves out is zero.
     pub fn readStrips(self: *TIFF, allocator: std.mem.Allocator, read_stream: *io.ReadStream, pixel_storage: *color.PixelStorage) Image.ReadError!void {
         const bitmap = &self.bitmap;
-        const total_strips = (bitmap.image_height + bitmap.rows_per_strip - 1) / bitmap.rows_per_strip;
-        const byte_counts_array = bitmap.strip_byte_counts.?;
-        const offsets_array = bitmap.strip_offsets.?;
-        const image_width = bitmap.image_width;
-        const image_height = bitmap.image_height;
-        const rows_per_strip = @min(bitmap.rows_per_strip, bitmap.image_height);
-        const photometric_interpretation = bitmap.photometric_interpretation;
-        const predictor = bitmap.predictor;
-        const compression = bitmap.compression;
-        const row_remainder = image_height % rows_per_strip;
-        // Note: not sure why but row_per_strip may be bigger than the image_height
-        const last_strip_row_count = if (image_height > rows_per_strip and row_remainder > 0) row_remainder else rows_per_strip;
-        const row_byte_size = try self.calRowByteSize();
+        const image_width: usize = bitmap.image_width;
+        const image_height: usize = bitmap.image_height;
+        // Without the tag the whole picture is one strip
+        const rows_per_strip = if (bitmap.rows_per_strip == 0) image_height else @min(bitmap.rows_per_strip, image_height);
+        const total_strips = (image_height + rows_per_strip - 1) / rows_per_strip;
+        // A picture made of tiles has neither
+        const byte_counts_array = bitmap.strip_byte_counts orelse return Image.Error.Unsupported;
+        const offsets_array = bitmap.strip_offsets orelse return Image.Error.Unsupported;
+        if (byte_counts_array.len < total_strips or offsets_array.len < total_strips) return Image.ReadError.InvalidData;
+        const row_byte_size = calRowByteSize(image_width, std.meta.activeTag(pixel_storage.*));
         const reader = read_stream.reader();
 
-        for (0..total_strips) |index| {
-            // last strip may have less rows than rows_per_strip
-            const current_row_size = if (total_strips > 1 and index < total_strips - 1) rows_per_strip else last_strip_row_count;
-            const byte_count = current_row_size * row_byte_size;
-            const compressed_byte_count = byte_counts_array[index];
-            const offset = offsets_array[index];
-            // allocate buffer for the uncompressed strip_buffer
-            const strip_buffer: []u8 = try allocator.alloc(u8, byte_count);
-            var pixel_index = index * rows_per_strip * image_width;
-            defer allocator.free(strip_buffer);
-            _ = try read_stream.seekTo(offset);
+        const strip_storage: []u8 = try allocator.alloc(u8, rows_per_strip * row_byte_size);
+        defer allocator.free(strip_storage);
 
-            switch (compression) {
-                .uncompressed => _ = try reader.readSliceShort(strip_buffer[0..]),
-                .packbits => _ = try packbits.decode(read_stream, strip_buffer, compressed_byte_count),
-                .ccitt_rle => _ = try self.uncompressCCITT(read_stream, strip_buffer, image_width, current_row_size),
+        if (pixel_storage.* == .indexed8) {
+            @memcpy(pixel_storage.indexed8.palette[0..bitmap.color_map.data.len], bitmap.color_map.data);
+        }
+
+        for (0..total_strips) |index| {
+            const first_row = index * rows_per_strip;
+            // last strip may have less rows than rows_per_strip
+            const row_count = @min(rows_per_strip, image_height - first_row);
+            const strip_buffer = strip_storage[0 .. row_count * row_byte_size];
+            @memset(strip_buffer, 0);
+            const compressed_byte_count = byte_counts_array[index];
+            try read_stream.seekTo(offsets_array[index]);
+
+            switch (bitmap.compression) {
+                .uncompressed => _ = try reader.readSliceShort(strip_buffer),
+                .packbits => try packbits.decode(read_stream, strip_buffer, compressed_byte_count),
+                .ccitt_rle => try self.uncompressCCITT(read_stream, strip_buffer, image_width, row_count),
                 .lzw => try self.uncompressLZW(allocator, read_stream, strip_buffer, compressed_byte_count),
-                .deflate, .pixar_deflate => _ = try self.uncompressDeflate(read_stream, strip_buffer),
+                .deflate, .pixar_deflate => try self.uncompressDeflate(read_stream, strip_buffer),
                 else => return Image.Error.Unsupported,
             }
 
-            blk: switch (pixel_storage.*) {
-                .grayscale1 => |pixels| {
-                    for (0..byte_count) |strip_index| {
-                        const byte = strip_buffer[strip_index];
-                        for (0..8) |bit_index| {
-                            const value: u1 = @truncate((byte >> @intCast(@as(u3, 7) - bit_index)) & 1);
-                            pixels[pixel_index].value = if (photometric_interpretation == 1) value else value ^ 1;
-                            pixel_index += 1;
-                            if (pixel_index >= pixels.len)
-                                break :blk;
-                        }
-                    }
-                },
-                .grayscale8 => |pixels| {
-                    for (0..byte_count) |strip_index| {
-                        if (predictor == 1 or pixel_index % image_width == 0) {
-                            pixels[pixel_index].value = strip_buffer[strip_index];
-                        } else {
-                            pixels[pixel_index].value = pixels[pixel_index - 1].value +% strip_buffer[strip_index];
-                        }
-                        pixel_index += 1;
-                        if (pixel_index >= pixels.len)
-                            break :blk;
-                    }
-                },
-                .indexed8 => |*storage| {
-                    const tiff_color_map = bitmap.color_map;
-                    const palette = storage.palette;
-                    for (0..bitmap.color_map.data.len) |color_index| {
-                        palette[color_index] = tiff_color_map.data[color_index];
-                    }
-                    for (0..byte_count) |strip_index| {
-                        if (predictor == 1 or pixel_index % image_width == 0) {
-                            storage.indices[pixel_index] = strip_buffer[strip_index];
-                        } else {
-                            storage.indices[pixel_index] = storage.indices[pixel_index - 1] +% strip_buffer[strip_index];
-                        }
-                        pixel_index += 1;
-                        if (pixel_index >= storage.indices.len)
-                            break :blk;
-                    }
-                },
-                .rgb24 => |storage| {
-                    var strip_index: usize = 0;
-                    while (strip_index + 2 < byte_count) : (strip_index += 3) {
-                        if (predictor == 1 or pixel_index % image_width == 0) {
-                            storage[pixel_index] = color.Rgb24.from.rgb(strip_buffer[strip_index], strip_buffer[strip_index + 1], strip_buffer[strip_index + 2]);
-                        } else {
-                            const previous_color = storage[pixel_index - 1];
-                            storage[pixel_index] = color.Rgb24.from.rgb(previous_color.r +% strip_buffer[strip_index], previous_color.g +% strip_buffer[strip_index + 1], previous_color.b +% strip_buffer[strip_index + 2]);
-                        }
-                        pixel_index += 1;
-                        if (pixel_index >= storage.len)
-                            break :blk;
-                    }
-                },
-                .rgba32 => |storage| {
-                    var strip_index: usize = 0;
-                    while (strip_index + 3 < byte_count) : (strip_index += 4) {
-                        if (predictor == 1 or pixel_index % image_width == 0) {
-                            storage[pixel_index] = color.Rgba32.from.rgba(strip_buffer[strip_index], strip_buffer[strip_index + 1], strip_buffer[strip_index + 2], strip_buffer[strip_index + 3]);
-                        } else {
-                            const previous_color = storage[pixel_index - 1];
-                            storage[pixel_index] = color.Rgba32.from.rgba(previous_color.r +% strip_buffer[strip_index], previous_color.g +% strip_buffer[strip_index + 1], previous_color.b +% strip_buffer[strip_index + 2], previous_color.a +% strip_buffer[strip_index + 3]);
-                        }
-                        pixel_index += 1;
-                        if (pixel_index >= storage.len)
-                            break :blk;
-                    }
-                },
-                else => return Image.Error.Unsupported,
+            for (0..row_count) |strip_row| {
+                const row = strip_buffer[strip_row * row_byte_size ..][0..row_byte_size];
+                if (bitmap.predictor == 2) {
+                    // Each sample is stored as what it adds to the one of the pixel before
+                    for (bitmap.samples_per_pixel..row.len) |at| row[at] +%= row[at - bitmap.samples_per_pixel];
+                }
+
+                const row_start = (first_row + strip_row) * image_width;
+                switch (pixel_storage.*) {
+                    .grayscale1 => |pixels| for (pixels[row_start..][0..image_width], 0..) |*pixel, x| {
+                        const value: u1 = @truncate(row[x / 8] >> @intCast(7 - x % 8));
+                        pixel.value = if (bitmap.photometric_interpretation == 1) value else ~value;
+                    },
+                    .indexed8 => |storage| @memcpy(storage.indices[row_start..][0..image_width], row),
+                    .grayscale8 => |pixels| @memcpy(std.mem.sliceAsBytes(pixels[row_start..][0..image_width]), row),
+                    .rgb24 => |pixels| @memcpy(std.mem.sliceAsBytes(pixels[row_start..][0..image_width]), row),
+                    .rgba32 => |pixels| @memcpy(std.mem.sliceAsBytes(pixels[row_start..][0..image_width]), row),
+                    else => return Image.Error.Unsupported,
+                }
             }
         }
     }
@@ -345,7 +293,8 @@ pub const TIFF = struct {
 
         const pixel_format = try self.bitmap.guessPixelFormat();
 
-        var pixels = try color.PixelStorage.init(allocator, pixel_format, self.bitmap.image_width * self.bitmap.image_height);
+        const pixel_count = try Image.countPixels(self.bitmap.image_width, self.bitmap.image_height, pixel_format, 1);
+        var pixels = try color.PixelStorage.init(allocator, pixel_format, pixel_count);
         errdefer pixels.deinit(allocator);
 
         switch (pixels) {

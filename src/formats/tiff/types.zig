@@ -1,12 +1,9 @@
-const builtin = @import("builtin");
 const color = @import("../../color.zig");
 const Image = @import("../../Image.zig");
 const io = @import("../../io.zig");
 const PixelFormat = @import("../../pixel_format.zig").PixelFormat;
 const std = @import("std");
 const utils = @import("../../utils.zig");
-
-const native_endian = builtin.target.cpu.arch.endian();
 
 pub const CompressionType = enum(u16) {
     uncompressed = 1,
@@ -20,12 +17,14 @@ pub const CompressionType = enum(u16) {
     uncompressed_old = 32771,
     packbits = 32773,
     pixar_deflate = 32946,
+    _,
 };
 
 pub const ResolutionUnit = enum(u16) {
     no_unit = 1,
     inch = 2,
     cm = 3,
+    _,
 };
 
 pub const TagId = enum(u16) {
@@ -114,6 +113,11 @@ pub const BitmapDescriptor = struct {
     }
 
     pub fn guessPixelFormat(self: *BitmapDescriptor) Image.ReadError!PixelFormat {
+        // samples of one kind in a plane of their own are not supported
+        if (self.planar_configuration != 1 and self.samples_per_pixel > 1) return Image.Error.Unsupported;
+        if (self.predictor != 1 and self.predictor != 2) return Image.Error.Unsupported;
+        if (self.samples_per_pixel != self.bits_per_sample.data.len) return Image.Error.Unsupported;
+
         // only raw, packbits, lzw and ccitt_rle compression supported for now
         switch (self.compression) {
             .uncompressed,
@@ -163,6 +167,7 @@ pub const BitmapDescriptor = struct {
                     },
                     4 => {
                         // 4 channels: RGBA or RGB/pre-multiplied
+                        if (self.extra_samples.data.len == 0) return Image.Error.Unsupported;
                         const extra_sample_format = self.extra_samples.data[0];
 
                         if (bits[0] == 8 and bits[1] == 8 and bits[2] == 8 and bits[3] == 8 and (extra_sample_format == 2 or extra_sample_format == 1))
@@ -252,49 +257,30 @@ pub const TagField = extern struct {
         };
     }
 
+    /// Returns the values of a tag of shorts or longs. The caller owns them.
     pub fn readTagData(self: *const TagField, allocator: std.mem.Allocator, read_stream: *io.ReadStream, endianess: std.builtin.Endian) ![]u32 {
-        const byte_size = if (self.data_type == @backingInt(TagType.short)) self.data_count * 2 else self.data_count * 4;
-        const long_data: []u32 = try allocator.alloc(u32, self.data_count);
+        const is_short = self.data_type == @backingInt(TagType.short);
+        const byte_size = @as(u64, self.data_count) * @as(u64, if (is_short) 2 else 4);
+        if (byte_size > try read_stream.getEndPos()) return Image.ReadError.InvalidData;
 
-        // the offset is enough to hold the data so
-        // the offset already holds the data
-        if (self.data_count == 1) {
-            long_data[0] = self.data_offset;
-            return long_data;
+        const values: []u32 = try allocator.alloc(u32, self.data_count);
+        errdefer allocator.free(values);
+
+        // Values that fit there stand in the place of their offset
+        var offset_bytes: [4]u8 = undefined;
+        std.mem.writeInt(u32, &offset_bytes, self.data_offset, endianess);
+        var offset_reader: std.Io.Reader = .fixed(&offset_bytes);
+        var reader = &offset_reader;
+        if (byte_size > offset_bytes.len) {
+            try read_stream.seekTo(self.data_offset);
+            reader = read_stream.reader();
         }
 
-        const data: []u8 = try allocator.alloc(u8, byte_size);
-        defer allocator.free(data);
-
-        try read_stream.seekTo(self.data_offset);
-
-        const reader = read_stream.reader();
-
-        _ = try reader.readSliceShort(data[0..]);
-
-        if (self.data_type == @backingInt(TagType.long)) {
-            if (endianess == native_endian) {
-                @memcpy(std.mem.sliceAsBytes(long_data)[0..], std.mem.sliceAsBytes(data)[0..]);
-            } else {
-                const slice_to_swap = std.mem.bytesAsSlice(u32, data);
-                for (slice_to_swap, 0..self.data_count) |value, index| {
-                    long_data[index] = @byteSwap(value);
-                }
-            }
-        } else {
-            const slice_to_swap = std.mem.bytesAsSlice(u16, data);
-            if (native_endian != endianess) {
-                for (slice_to_swap, 0..self.data_count) |value, index| {
-                    long_data[index] = @byteSwap(value);
-                }
-            } else {
-                for (slice_to_swap, 0..self.data_count) |value, index| {
-                    long_data[index] = value;
-                }
-            }
+        for (values) |*value| {
+            value.* = if (is_short) try reader.takeInt(u16, endianess) else try reader.takeInt(u32, endianess);
         }
 
-        return long_data;
+        return values;
     }
 };
 
@@ -322,27 +308,23 @@ pub const IFD = struct {
         const reader = read_stream.reader();
 
         const num_tag_entries = try reader.takeInt(u16, endianess);
-        const tags_array: []u8 = try self.allocator.alloc(u8, @sizeOf(PackedTag) * num_tag_entries);
-        defer self.allocator.free(tags_array);
-        _ = try reader.readSliceAll(tags_array);
-        const next_ifd_offset = try reader.takeInt(u32, endianess);
-        const tags_list = @as(*const []PackedTag, @ptrCast(&tags_array[0..])).*;
 
-        for (0..num_tag_entries) |index| {
-            const tag = tags_list[index];
-            const tag_id_raw = std.mem.toNative(u16, tag.tag_id, endianess);
+        for (0..num_tag_entries) |_| {
+            const tag = try reader.takeStruct(PackedTag, endianess);
 
             // Skip unknown tags instead of panicking on invalid enum values.
             // Many TIFF files contain vendor/proprietary tags (Make, Model, ICC profile, etc.)
             // that we don't need to handle for image decoding.
-            const maybe_tag_id = std.enums.fromInt(TagId, tag_id_raw) orelse continue;
+            const maybe_tag_id = std.enums.fromInt(TagId, tag.tag_id) orelse continue;
 
             try self.tags_map.put(self.allocator, maybe_tag_id, TagField{
-                .data_type = std.mem.toNative(u16, tag.data_type, endianess),
-                .data_count = std.mem.toNative(u32, tag.data_count, endianess),
-                .data_offset = std.mem.toNative(u32, tag.data_offset, endianess),
+                .data_type = tag.data_type,
+                .data_count = tag.data_count,
+                .data_offset = tag.data_offset,
             });
         }
+
+        const next_ifd_offset = try reader.takeInt(u32, endianess);
 
         self.num_tag_entries = num_tag_entries;
         self.next_ifd_offset = next_ifd_offset;
