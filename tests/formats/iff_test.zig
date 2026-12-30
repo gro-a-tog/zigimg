@@ -142,7 +142,7 @@ test "IFF-ILBM indexed8 4 bitplanes HAM" {
     const expected_colors = [_]u32{
         0x91885f,
         0x44502b,
-        0x808060,
+        0x888866,
     };
 
     for (expected_colors, indexes) |hex_color, index| {
@@ -171,7 +171,7 @@ test "IFF-ILBM indexed8 6 bitplanes HAM8" {
     const expected_colors = [_]u32{
         0x8a9379,
         0x40441d,
-        0x888068,
+        0x8a8269,
     };
 
     for (expected_colors, indexes) |hex_color, index| {
@@ -200,7 +200,7 @@ test "IFF-ILBM 24bit" {
     const expected_colors = [_]u32{
         0x8c9378,
         0x454115,
-        0x888068,
+        0x8a8269,
     };
 
     for (expected_colors, indexes) |hex_color, index| {
@@ -270,4 +270,15 @@ test "IFF-ACBM indexed8 3 bitplanes uncompressed" {
 
     try helpers.expectEq(pixels.indexed8.indices[141], 0);
     try helpers.expectEq(pixels.indexed8.indices[15975], 6);
+}
+
+test "IFF: small pictures read whole, damaged and without memory" {
+    try helpers.expectSmall(&.{
+        .{ "palette.iff", "palette" },
+        .{ "palette_rle.iff", "palette" },
+        .{ "palette_mask.iff", "palette" },
+        .{ "palette_chunky.iff", "palette" },
+        .{ "rgb.iff", "rgb" },
+        .{ "held.iff", "held" },
+    });
 }

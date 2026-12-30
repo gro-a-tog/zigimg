@@ -56,6 +56,7 @@ pub const IlbmCompressionType = enum(u8) {
     byterun = 1,
     // Atari-ST files
     byterun2 = 2,
+    _,
 };
 
 pub const DeepCompressionType = enum(u16) {
@@ -71,6 +72,7 @@ pub const MaskType = enum(u8) {
     has_mask = 1,
     has_transparent_color = 2,
     has_lasso = 3,
+    _,
 };
 
 pub const ViewportMode = enum(u32) {
@@ -222,8 +224,10 @@ pub fn loadHeader(read_stream: *io.ReadStream, format_id: IffFormat) Image.ReadE
 }
 
 pub fn extendEhbPalette(palette: *utils.FixedStorage(color.Rgba32, 256)) void {
+    const known_len = palette.data.len;
     palette.resize(64);
     const data = palette.data;
+    if (known_len < 32) @memset(data[known_len..32], color.Rgba32.from.rgb(0, 0, 0));
     for (0..32) |i| {
         const c = data[i];
         // EHB mode extends the palette to 64 colors by adding 32 darker colors
@@ -232,7 +236,6 @@ pub fn extendEhbPalette(palette: *utils.FixedStorage(color.Rgba32, 256)) void {
 }
 
 pub const IFF = struct {
-    cmap_bits: u8 = 0,
     format_id: IffFormat = undefined,
     header: IffHeader = undefined,
     palette: utils.FixedStorage(color.Rgba32, 256) = .{},
@@ -249,13 +252,30 @@ pub const IFF = struct {
     }
 
     pub fn pixelFormat(self: *IFF) Image.Error!PixelFormat {
-        if (ViewportMode.isHam(self.viewport_mode) or self.header.bmhd.planes == 24) {
-            return PixelFormat.rgb24;
-        } else if (self.header.bmhd.planes <= 8) {
-            return PixelFormat.indexed8;
-        } else {
-            return Image.Error.Unsupported;
-        }
+        return switch (self.header.bmhd.planes) {
+            1...8 => if (ViewportMode.isHam(self.viewport_mode)) .rgb24 else .indexed8,
+            24 => .rgb24,
+            else => Image.Error.Unsupported,
+        };
+    }
+
+    /// How many bytes one pixel takes once its planes are put together.
+    fn chunkySize(self: *IFF) usize {
+        return if (self.header.bmhd.planes == 24) 3 else 1;
+    }
+
+    /// How many bytes the planes take, a mask among them.
+    fn planarSize(self: *IFF) usize {
+        // Every line of a chunky file is a whole number of 16 bits
+        if (self.format_id == .pbm) return std.mem.alignForward(usize, self.width() * self.chunkySize(), 2) * self.height();
+        return @as(usize, self.pitch) * self.height() * self.lineCount();
+    }
+
+    /// How many lines a file with its planes line by line holds for each line of
+    /// the picture.
+    fn lineCount(self: *IFF) usize {
+        const has_mask_lines = self.format_id == .ilbm and self.header.bmhd.mask_type == .has_mask;
+        return @as(usize, self.header.bmhd.planes) + @intFromBool(has_mask_lines);
     }
 
     pub fn formatInterface() FormatInterface {
@@ -312,22 +332,20 @@ pub const IFF = struct {
 
     pub fn decodeChunks(self: *IFF, read_stream: *io.ReadStream, allocator: std.mem.Allocator) !color.PixelStorage {
         const reader = read_stream.reader();
-        const end_pos = try read_stream.getEndPos();
         while (true) {
             const chunk = try reader.takeStruct(ChunkHeader, .big);
+            // A chunk of an odd length is followed by one byte that it does not count
+            const end: u64 = read_stream.getPos() + chunk.length + (chunk.length & 1);
             switch (chunk.type) {
                 Chunks.ABIT.id, Chunks.BODY.id => return try self.decodeILBMPixelChunk(read_stream, &chunk, allocator),
                 Chunks.CAMG.id => try self.decodeCAMGChunk(read_stream),
                 Chunks.CMAP.id => try self.decodeCMAPChunk(read_stream, &chunk),
                 // skip unsupported chunks
-                else => try read_stream.seekBy(chunk.length),
+                else => {},
             }
-            if (read_stream.getPos() >= end_pos - 1) {
-                break;
-            }
+            const rest = std.math.sub(u64, end, read_stream.getPos()) catch return Image.ReadError.InvalidData;
+            try reader.discardAll64(rest);
         }
-
-        return Image.Error.Unsupported;
     }
 
     pub fn decodeByteRun2(self: *IFF, read_stream: *io.ReadStream, tmp_buffer: []u8, allocator: std.mem.Allocator) !void {
@@ -342,7 +360,7 @@ pub const IFF = struct {
             // Each plane is stored in a 'VDAT' chunk inside the 'BODY' chunk
             // skip VDAT chunk ID & size
             try reader.discardAll(8);
-            const count = try reader.takeInt(u16, .big) - 2;
+            const count = std.math.sub(u16, try reader.takeInt(u16, .big), 2) catch return Image.ReadError.InvalidData;
             const cmds: []u8 = try allocator.alloc(u8, count);
             defer allocator.free(cmds);
 
@@ -352,8 +370,9 @@ pub const IFF = struct {
             var y: u32 = 0;
             var dataCount: u16 = 0;
             var index: usize = 0;
-            const plane_offset = plane * header.height * pitch;
+            const plane_offset = plane * self.height() * pitch;
             while (x < pitch) : (index += 1) {
+                if (index == cmds.len) return Image.ReadError.InvalidData;
                 const cmd: i8 = @bitCast(cmds[index]);
                 var repeat: u16 = 0;
                 switch (cmd) {
@@ -391,68 +410,35 @@ pub const IFF = struct {
         }
     }
 
-    pub fn planarToChunky(self: *IFF, bitplanes: []u8, chunky_buffer: []u8) !void {
+    /// Puts the planes of each pixel together. A pixel of `chunky_buffer` is an
+    /// index into the palette, or its three colors where there are 24 planes.
+    pub fn planarToChunky(self: *IFF, bitplanes: []const u8, chunky_buffer: []u8) !void {
         const header = self.header.bmhd;
-        const planes = header.planes;
-        const w = header.width;
-        const h = header.height;
-        const pitch = self.pitch;
-        const dest_len = chunky_buffer.len;
-        const is_vertical = header.compression_type == IlbmCompressionType.byterun2;
-        // pixel_size in bytes in the buffer:
-        // 1 (the cmap index) for indexed mode
-        // 3 (r, g, b components) for 24bit mode
-        const pixel_size: u8 = @max(1, planes / 8);
+        const line_size = self.width() * self.chunkySize();
 
         // we already have a chunky buffer: no need to convert planar data
         if (self.format_id == .pbm) {
-            @memcpy(chunky_buffer[0..dest_len], bitplanes[0..dest_len]);
+            const padded_size = std.mem.alignForward(usize, line_size, 2);
+            for (0..self.height()) |y| {
+                @memcpy(chunky_buffer[y * line_size ..][0..line_size], bitplanes[y * padded_size ..][0..line_size]);
+            }
             return;
         }
 
         @memset(chunky_buffer, 0);
 
-        if (self.format_id == .ilbm) {
-            for (0..h) |y| {
-                const scanline = y * w;
-                for (0..planes) |p| {
-                    const plane_mask: u8 = @as(u8, 1) << @intCast(p % 8);
-                    // Atari bitplanes are stored plane by plane, Amiga bitplanes are interleaved
-                    const offset_base = if (!is_vertical) (pitch * planes * y) + (p * pitch) else p * header.height * pitch + y * pitch;
-                    for (0..pitch) |i| {
-                        const bit = bitplanes[offset_base + i];
-                        const rgb_shift = p / 8;
-
-                        for (0..8) |b| {
-                            const mask = @as(u8, 1) << @intCast((@as(u8, 7) - b));
-                            if ((bit & mask) > 0) {
-                                const x = (i * 8) + b;
-                                const offset = (scanline * pixel_size) + (x * pixel_size) + rgb_shift;
-                                chunky_buffer[offset] |= plane_mask;
-                            }
-                        }
-                    }
-                }
-            }
-        } else {
-            for (0..planes) |p| {
-                const plane_mask: u8 = @as(u8, 1) << @intCast(p % 8);
-                for (0..h) |y| {
-                    const scanline = y * w;
-                    const offset_base = (p * pitch * h) + pitch * y;
-                    for (0..pitch) |i| {
-                        const bit = bitplanes[offset_base + i];
-                        const rgb_shift = p / 8;
-
-                        for (0..8) |b| {
-                            const mask = @as(u8, 1) << @intCast((@as(u8, 7) - b));
-                            if ((bit & mask) > 0) {
-                                const x = (i * 8) + b;
-                                const offset = (scanline * pixel_size) + (x * pixel_size) + rgb_shift;
-                                chunky_buffer[offset] |= plane_mask;
-                            }
-                        }
-                    }
+        // Atari bitplanes are stored plane by plane, Amiga bitplanes are interleaved
+        const is_interleaved = self.format_id == .ilbm and header.compression_type != .byterun2;
+        for (0..self.height()) |y| {
+            const line = chunky_buffer[y * line_size ..][0..line_size];
+            for (0..header.planes) |plane| {
+                const plane_mask: u8 = @as(u8, 1) << @intCast(plane % 8);
+                const plane_line = if (is_interleaved) y * self.lineCount() + plane else plane * self.height() + y;
+                const bits = bitplanes[plane_line * self.pitch ..][0..self.pitch];
+                var offset = plane / 8;
+                for (0..self.width()) |x| {
+                    if (bits[x / 8] & (@as(u8, 0x80) >> @intCast(x % 8)) != 0) line[offset] |= plane_mask;
+                    offset += self.chunkySize();
                 }
             }
         }
@@ -463,8 +449,9 @@ pub const IFF = struct {
         self.viewport_mode = try reader.takeInt(u32, .big);
     }
 
+    /// Colors past the 256 that a pixel can name are left unread.
     pub fn decodeCMAPChunk(self: *IFF, read_stream: *io.ReadStream, chunk: *const ChunkHeader) !void {
-        const num_colors = chunk.length / 3;
+        const num_colors = @min(chunk.length / 3, self.palette.storage.len);
         const reader = read_stream.reader();
         self.palette.resize(num_colors);
         const palette = self.palette.data;
@@ -473,39 +460,50 @@ pub const IFF = struct {
             const c = try reader.takeStruct(color.Rgb24, .little);
             palette[i] = c.to.color(color.Rgba32);
         }
-        self.cmap_bits = std.math.log2_int_ceil(usize, palette.len);
     }
 
-    pub fn reduceHamPalette(self: *IFF) void {
-        var bits = self.cmap_bits;
-        const planes = self.header.bmhd.planes;
+    /// A color of the palette, black past its end.
+    fn paletteColor(self: *const IFF, index: usize) color.Rgb24 {
+        if (index >= self.palette.data.len) return color.Rgb24.from.rgb(0, 0, 0);
+        return color.Rgb24.from.u32Rgba(self.palette.data[index].to.u32Rgba());
+    }
 
-        if (bits > planes) {
-            bits -= (bits - planes) + 2;
-            // bits shouldn't theorically be less than 4 bits in HAM mode.
-            std.debug.assert(bits >= 4);
-
-            self.palette.resize(self.palette.data.len >> @truncate(bits));
-            self.cmap_bits = bits;
+    /// Turns one line of indices of the HAM mode into its colors: an index takes a
+    /// color from the palette, or keeps the previous one but for one component.
+    /// A line starts from the first color of the palette, that of the border.
+    fn holdAndModify(self: *IFF, indices: []const u8, line: []color.Rgb24) void {
+        // The two upper planes tell what the others hold
+        const data_bits: u3 = if (self.header.bmhd.planes > 6) 6 else 4;
+        const data_mask = (@as(u8, 1) << data_bits) - 1;
+        var current = self.paletteColor(0);
+        for (indices, line) |index, *pixel| {
+            const data = index & data_mask;
+            // The upper bits again below, so that the highest value is 255
+            const component = (data << @intCast(8 - @as(u4, data_bits))) | (data >> @intCast(2 * @as(u4, data_bits) - 8));
+            switch (@as(u2, @intCast(index >> data_bits))) {
+                0 => current = self.paletteColor(data),
+                1 => current.b = component,
+                2 => current.r = component,
+                3 => current.g = component,
+            }
+            pixel.* = current;
         }
     }
 
     // Decode BODY/ABIT chunks from IFF-ILBM files
     pub fn decodeILBMPixelChunk(self: *IFF, read_stream: *io.ReadStream, chunk: *const ChunkHeader, allocator: std.mem.Allocator) !color.PixelStorage {
-        std.debug.assert(self.pitch != 0);
-
         const pixel_format = try self.pixelFormat();
         const bmhd = self.header.bmhd;
-        var pixels = try color.PixelStorage.init(allocator, pixel_format, self.width() * self.height());
+        const pixel_count = try Image.countPixels(self.width(), self.height(), pixel_format, 1);
+        // Two bytes of `packbits` hold a run of 128 at most
+        if (bmhd.compression_type != .byterun2 and self.planarSize() / 64 > chunk.length) return Image.ReadError.InvalidData;
+        var pixels = try color.PixelStorage.init(allocator, pixel_format, pixel_count);
         errdefer pixels.deinit(allocator);
 
-        const tmp_buffer: []u8 = try allocator.alloc(u8, self.pitch * self.height() * bmhd.planes);
+        const tmp_buffer: []u8 = try allocator.alloc(u8, self.planarSize());
         defer allocator.free(tmp_buffer);
 
-        var buffer_size = self.width() * self.height();
-        if (bmhd.planes == 24)
-            buffer_size *= 3;
-        const chunky_buffer: []u8 = try allocator.alloc(u8, buffer_size);
+        const chunky_buffer: []u8 = try allocator.alloc(u8, pixel_count * self.chunkySize());
         defer allocator.free(chunky_buffer);
 
         // first uncompress planes data if needed
@@ -521,18 +519,17 @@ pub const IFF = struct {
                 }
             },
             IlbmCompressionType.byterun2 => try self.decodeByteRun2(read_stream, tmp_buffer, allocator),
-            else => {
+            IlbmCompressionType.none => {
                 const reader = read_stream.reader();
                 _ = try reader.readSliceAll(tmp_buffer);
             },
+            _ => return Image.Error.Unsupported,
         }
 
         try self.planarToChunky(tmp_buffer, chunky_buffer);
 
         if (ViewportMode.isEhb(self.viewport_mode) and self.palette.data.len < 64) {
             extendEhbPalette(&self.palette);
-        } else if (ViewportMode.isHam((self.viewport_mode))) {
-            self.reduceHamPalette();
         }
 
         switch (pixels) {
@@ -545,42 +542,11 @@ pub const IFF = struct {
                 }
             },
             .rgb24 => |storage| {
-                const is_ham = ViewportMode.isHam(self.viewport_mode);
-                const planes = self.header.bmhd.planes;
-                const cmap_bits: u3 = @truncate(self.cmap_bits);
-                const pad_bits: u3 = @truncate(8 - self.cmap_bits);
-                const palette = self.palette.data;
-
-                const pixel_size: u8 = @max(1, planes / 8);
-                for (0..self.height()) |row| {
-                    // Keep color: in HAM mode, current color
-                    // may be based on previous color instead of coming from
-                    // the palette.
-                    var previous_color = color.Rgb24.from.rgb(0, 0, 0);
-                    for (0..self.width()) |col| {
-                        const index = (self.width() * row * pixel_size) + (col * pixel_size);
-                        if (planes == 24) {
-                            previous_color = color.Rgb24.from.rgb(chunky_buffer[index], chunky_buffer[index + 1], chunky_buffer[index + 2]);
-                        } else if (chunky_buffer[index] < palette.len) {
-                            previous_color = color.Rgb24.from.u32Rgba(palette[chunky_buffer[index]].to.u32Rgba());
-                        } else if (is_ham) {
-                            // Get the control bit which will tell use how current pixel should be calculated
-                            const control: u8 = (chunky_buffer[index] >> cmap_bits) & 0x3;
-                            // Since we only have (cmap_bits - 2) bits to define the component,
-                            // we need to pad it to 8 bits.
-                            const component: u8 = (chunky_buffer[index] % @as(u8, @truncate(palette.len))) << pad_bits;
-
-                            if (control == 1) {
-                                previous_color.b = component;
-                            } else if (control == 2) {
-                                previous_color.r = component;
-                            } else {
-                                previous_color.g = component;
-                            }
-                        } else unreachable;
-
-                        storage[row * self.width() + col] = previous_color;
-                    }
+                if (bmhd.planes == 24) {
+                    @memcpy(std.mem.sliceAsBytes(storage), chunky_buffer);
+                } else for (0..self.height()) |row| {
+                    const line_start = row * self.width();
+                    self.holdAndModify(chunky_buffer[line_start..][0..self.width()], storage[line_start..][0..self.width()]);
                 }
             },
             else => unreachable,
