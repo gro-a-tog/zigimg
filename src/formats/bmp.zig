@@ -181,7 +181,7 @@ pub const BMP = struct {
         switch (image.pixels) {
             .bgr24 => {
                 bmp.file_header = .{
-                    .size = @intCast(image.width * image.height * 3 + @sizeOf(BitmapFileHeader) + BitmapInfoHeaderV4.HeaderSize),
+                    .size = @intCast(rowSize(image.width, 3) * image.height + @sizeOf(BitmapFileHeader) + BitmapInfoHeaderV4.HeaderSize),
                     .pixel_offset = @sizeOf(BitmapFileHeader) + BitmapInfoHeaderV4.HeaderSize,
                 };
 
@@ -193,7 +193,7 @@ pub const BMP = struct {
                         .color_plane = 1,
                         .bit_count = 24,
                         .compression_method = .none,
-                        .image_raw_size = @intCast(image.width * image.height * 3),
+                        .image_raw_size = @intCast(rowSize(image.width, 3) * image.height),
                         .horizontal_resolution = PIXELS_PER_METER_RESOLUTION,
                         .vertical_resolution = PIXELS_PER_METER_RESOLUTION,
                         .color_space = .srgb,
@@ -351,8 +351,18 @@ pub const BMP = struct {
         };
     }
 
+    /// The bytes of a row in the file, which are a multiple of four.
+    fn rowSize(pixel_width: usize, pixel_size: usize) usize {
+        return std.mem.alignForward(usize, pixel_width * pixel_size, 4);
+    }
+
+    fn rowPadding(pixel_width: usize, pixel_size: usize) usize {
+        return rowSize(pixel_width, pixel_size) - pixel_width * pixel_size;
+    }
+
     fn readPixelsInternal(pixels: anytype, reader: *std.Io.Reader, pixel_width: usize, pixel_height: usize) Image.ReadError!void {
         const ColorBufferType = @typeInfo(@TypeOf(pixels)).pointer.child;
+        const padding = rowPadding(pixel_width, @sizeOf(ColorBufferType));
 
         var y = pixel_height;
         while (y > 0) {
@@ -360,6 +370,8 @@ pub const BMP = struct {
             for (pixels[y * pixel_width ..][0..pixel_width]) |*pixel| {
                 pixel.* = try reader.takeStruct(ColorBufferType, .little);
             }
+            // The last row may come without its padding
+            _ = try reader.discardShort(padding);
         }
     }
 
@@ -378,6 +390,8 @@ pub const BMP = struct {
     }
 
     fn writePixelsInternal(pixels: anytype, writer: *std.Io.Writer, pixel_width: i32, pixel_height: i32) Image.WriteError!void {
+        const padding = rowPadding(@intCast(pixel_width), @sizeOf(@typeInfo(@TypeOf(pixels)).pointer.child));
+
         var x: i32 = 0;
         var y: i32 = pixel_height - 1;
         while (y >= 0) : (y -= 1) {
@@ -387,6 +401,7 @@ pub const BMP = struct {
             while (x < pixel_width) : (x += 1) {
                 try writer.writeStruct(pixels[@intCast(scanline + x)], .little);
             }
+            try writer.splatByteAll(0, padding);
         }
     }
 };

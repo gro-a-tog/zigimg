@@ -311,5 +311,40 @@ test "Write a v5 bitmap when writing an image with bgra32 pixel format" {
 test "BMP: small pictures read whole, damaged and without memory" {
     try helpers.expectSmall(&.{
         .{ "rgba.bmp", "rgba" },
+        .{ "rgb.bmp", "rgb" },
     });
+}
+
+test "BMP: the rows of a 24-bit picture take a multiple of four bytes" {
+    const gpa = std.testing.allocator;
+    // Two rows as ImageMagick writes them, the lower one first
+    const cases = [_]struct { usize, []const u8 }{
+        .{ 1, "\x31\x32\x33\x00" ++ "\x01\x02\x03\x00" },
+        .{ 2, "\x31\x32\x33\x34\x35\x36\x00\x00" ++ "\x01\x02\x03\x04\x05\x06\x00\x00" },
+        .{ 3, "\x31\x32\x33\x34\x35\x36\x37\x38\x39\x00\x00\x00" ++ "\x01\x02\x03\x04\x05\x06\x07\x08\x09\x00\x00\x00" },
+        .{ 5, "\x31\x32\x33\x34\x35\x36\x37\x38\x39\x3a\x3b\x3c\x3d\x3e\x3f\x00" ++ "\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x00" },
+    };
+    for (cases) |case| {
+        const width, const rows = case;
+        var source: zigimg.Image = try .create(gpa, width, 2, .bgr24);
+        defer source.deinit(gpa);
+        const row_size = width * 3;
+        @memcpy(std.mem.sliceAsBytes(source.pixels.bgr24[0..width]), rows[rows.len / 2 ..][0..row_size]);
+        @memcpy(std.mem.sliceAsBytes(source.pixels.bgr24[width..]), rows[0..row_size]);
+
+        var buffer: [256]u8 = undefined;
+        const file = try source.writeToMemory(gpa, &buffer, .{ .bmp = .{} });
+        const pixel_offset = @sizeOf(bmp.BitmapFileHeader) + bmp.BitmapInfoHeaderV4.HeaderSize;
+        try std.testing.expectEqualSlices(u8, rows, file[pixel_offset..]);
+        try std.testing.expectEqual(file.len, std.mem.readInt(u32, file[2..6], .little));
+        try std.testing.expectEqual(rows.len, std.mem.readInt(u32, file[34..38], .little));
+
+        // Some files end at their last pixel
+        for ([_]usize{ file.len, file.len - (rows.len / 2 - row_size) }) |len| {
+            var image: zigimg.Image = try .fromMemory(gpa, file[0..len]);
+            defer image.deinit(gpa);
+            try std.testing.expectEqualSlices(zigimg.color.Bgr24, source.pixels.bgr24, image.pixels.bgr24);
+        }
+        try std.testing.expectError(error.EndOfStream, zigimg.Image.fromMemory(gpa, file[0 .. file.len - rows.len / 2]));
+    }
 }
