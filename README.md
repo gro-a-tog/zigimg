@@ -15,6 +15,8 @@ upstream commit 65aaed2 with these changes. It is tested with Zig
   into `Image.animation`.
 - **PNG fixes.** Interlaced images taller than 255 rows decode correctly. A
   `tRNS` chunk longer than the palette is skipped instead of overflowing it.
+- **JPEG fixes.** Every pixel equals libjpeg-turbo's, colors of half the size
+  included.
 
 The JPEG XL, WebP and PNG sections below give the details.
 

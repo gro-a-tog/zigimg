@@ -1,6 +1,5 @@
 const std = @import("std");
 
-const simd = @import("../../simd.zig");
 const Image = @import("../../Image.zig");
 const io = @import("../../io.zig");
 
@@ -8,6 +7,7 @@ const Markers = @import("utils.zig").Markers;
 const FrameHeader = @import("FrameHeader.zig");
 const QuantizationTable = @import("quantization.zig").Table;
 const HuffmanTable = @import("huffman.zig").Table;
+const Upsampler = @import("Upsampler.zig");
 const color = @import("../../color.zig");
 
 const IDCTMultipliers = @import("utils.zig").IDCTMultipliers;
@@ -92,13 +92,21 @@ pub fn deinit(self: *Frame) void {
     self.frame_header.deinit();
 }
 
+/// Where in `block_storage` the block of `component` is that stands in column
+/// `x` and row `y` of its own blocks. An MCU holds as many of them across and
+/// down as the sampling factors of the component say.
+pub fn blockIndex(self: *const Frame, component: usize, x: usize, y: usize) usize {
+    const across: usize = self.frame_header.components[component].horizontal_sampling_factor;
+    const down: usize = self.frame_header.components[component].vertical_sampling_factor;
+    const block_x = x / across * self.horizontal_sampling_factor_max + x % across;
+    const block_y = y / down * self.vertical_sampling_factor_max + y % down;
+    return block_y * self.block_width_actual + block_x;
+}
+
 pub fn renderToPixels(self: *Frame, pixels: *color.PixelStorage) Image.ReadError!void {
     switch (self.frame_header.components.len) {
         1 => try self.renderToPixelsGrayscale(pixels.grayscale8), // Grayscale images is non-interleaved
-        3 => {
-            try self.yCbCrToRgb();
-            try self.renderToPixelsRgb(pixels.rgb24);
-        },
+        3 => try self.renderToPixelsRgb(pixels.rgb24),
         else => unreachable,
     }
 }
@@ -131,112 +139,56 @@ fn renderToPixelsGrayscale(self: *Frame, pixels: []color.Grayscale8) Image.ReadE
     }
 }
 
-pub fn renderToPixelsRgb(self: *Frame, pixels: []color.Rgb24) Image.ReadError!void {
-    var block_y: usize = 0;
-    while (block_y < self.block_height) : (block_y += 1) {
-        const pixel_y = block_y * 8;
+fn renderToPixelsRgb(self: *Frame, pixels: []color.Rgb24) Image.ReadError!void {
+    const width: usize = self.frame_header.width;
+    const buffer_len = Upsampler.bufferLen(width);
+    const buffer = try self.allocator.alloc(i16, 3 * buffer_len);
+    defer self.allocator.free(buffer);
 
-        var block_x: usize = 0;
-        while (block_x < self.block_width) : (block_x += 1) {
-            const block_index = block_y * self.block_width_actual + block_x;
+    var luma: Upsampler = .init(self, 0, buffer[0..buffer_len]);
+    var blue: Upsampler = .init(self, 1, buffer[buffer_len..][0..buffer_len]);
+    var red: Upsampler = .init(self, 2, buffer[2 * buffer_len ..][0..buffer_len]);
+    for (0..self.frame_header.height) |y| {
+        yCbCrToRgb(pixels[y * width ..][0..width], luma.row(y), blue.row(y), red.row(y));
+    }
+}
 
-            const pixel_x = block_x * 8;
+/// The conversion of JFIF (T.871, 7), in the fixed point of libjpeg, which
+/// gives the same levels. The rows hold levels less 128, and are as long as
+/// `Upsampler.row` makes them.
+fn yCbCrToRgb(pixels: []color.Rgb24, luma: []const i16, blue: []const i16, red: []const i16) void {
+    const lanes = Upsampler.lanes;
+    const Levels = @Vector(lanes, i32);
+    const half: Levels = @splat(1 << 15);
+    const middle: Levels = @splat(128);
 
-            for (0..8) |y| {
-                for (0..8) |x| {
-                    if (pixel_y + y >= self.frame_header.height or pixel_x + x >= self.frame_header.width) {
-                        continue;
-                    }
+    var x: usize = 0;
+    while (x < pixels.len) : (x += lanes) {
+        const y = @as(Levels, @as(@Vector(lanes, i16), luma[x..][0..lanes].*)) + middle;
+        const cb: Levels = @as(@Vector(lanes, i16), blue[x..][0..lanes].*);
+        const cr: Levels = @as(@Vector(lanes, i16), red[x..][0..lanes].*);
 
-                    const pixel_index = (pixel_y + y) * self.frame_header.width + (pixel_x + x);
-
-                    pixels[pixel_index] = .{
-                        .r = @intCast(self.block_storage[block_index][0][y * 8 + x]),
-                        .g = @intCast(self.block_storage[block_index][1][y * 8 + x]),
-                        .b = @intCast(self.block_storage[block_index][2][y * 8 + x]),
-                    };
-                }
-            }
+        const levels = std.simd.interlace(.{
+            toLevels(y + ((cr * fixed(1.402) + half) >> @splat(16))),
+            toLevels(y + ((half - cb * fixed(0.34414) - cr * fixed(0.71414)) >> @splat(16))),
+            toLevels(y + ((cb * fixed(1.772) + half) >> @splat(16))),
+        });
+        const bytes = std.mem.sliceAsBytes(pixels[x..]);
+        if (bytes.len >= levels.len) {
+            bytes[0..levels.len].* = levels;
+        } else {
+            @memcpy(bytes, @as([levels.len]u8, levels)[0..bytes.len]);
         }
     }
 }
 
-pub fn yCbCrToRgbBlock(self: *Frame, y_block: *[3]Block, cbcr_block: *[3]Block, v: usize, h: usize) void {
-    const Co_1: @Vector(8, f32) = @splat(@as(f32, 1.402));
-    const Co_2: @Vector(8, f32) = @splat(@as(f32, 1.772));
-    const Co_3: @Vector(8, f32) = @splat(@as(f32, 0.344136));
-    const Co_4: @Vector(8, f32) = @splat(@as(f32, 0.714136));
-    const vec_0: @Vector(8, f32) = @splat(0.0);
-    // Rounds to the nearest level, since the conversion below truncates.
-    const vec_128: @Vector(8, f32) = @splat(128.5);
-    const vec_255: @Vector(8, f32) = @splat(255.0);
-
-    const y_step = self.vertical_sampling_factor_max;
-    const x_step = self.horizontal_sampling_factor_max;
-
-    const x_step_vec: @Vector(8, i32) = @splat(@as(i32, @intCast(x_step)));
-    const x_offset: @Vector(8, i32) = @splat(@as(i32, @intCast((8 / x_step) * h)));
-    const mask: @Vector(8, i32) = std.simd.iota(i32, 8) / x_step_vec + x_offset;
-
-    var y: usize = 8;
-    while (y > 0) {
-        y -= 1;
-        var y_vec_i32: @Vector(8, i32) = y_block[0][y * 8 ..][0..8].*;
-        const y_vec: @Vector(8, f32) = @floatFromInt(y_vec_i32);
-
-        const cbcr_y: usize = y / y_step + (8 / y_step) * v;
-
-        var cb_vec_i32: @Vector(8, i32) = cbcr_block[1][cbcr_y * 8 ..][0..8].*;
-        const cb_vec: @Vector(8, f32) = @floatFromInt(simd.vpermd(cb_vec_i32, mask));
-
-        var cr_vec_i32: @Vector(8, i32) = cbcr_block[2][cbcr_y * 8 ..][0..8].*;
-        const cr_vec: @Vector(8, f32) = @floatFromInt(simd.vpermd(cr_vec_i32, mask));
-
-        var r_vec = y_vec + cr_vec * Co_1 + vec_128;
-        var b_vec = y_vec + cb_vec * Co_2 + vec_128;
-        var g_vec = y_vec - Co_3 * cb_vec - Co_4 * cr_vec + vec_128;
-
-        r_vec = std.math.clamp(r_vec, vec_0, vec_255);
-        g_vec = std.math.clamp(g_vec, vec_0, vec_255);
-        b_vec = std.math.clamp(b_vec, vec_0, vec_255);
-
-        y_vec_i32 = @trunc(r_vec);
-        cb_vec_i32 = @trunc(g_vec);
-        cr_vec_i32 = @trunc(b_vec);
-
-        simd.store(i32, y_block[0][y * 8 ..][0..8], y_vec_i32, 8);
-        simd.store(i32, y_block[1][y * 8 ..][0..8], cb_vec_i32, 8);
-        simd.store(i32, y_block[2][y * 8 ..][0..8], cr_vec_i32, 8);
-    }
+/// `factor` with 16 bits after the point.
+fn fixed(comptime factor: comptime_float) @Vector(Upsampler.lanes, i32) {
+    return @splat(@round(factor * (1 << 16)));
 }
 
-pub fn yCbCrToRgb(self: *Frame) Image.ReadError!void {
-    const y_step = self.vertical_sampling_factor_max;
-    const x_step = self.horizontal_sampling_factor_max;
-
-    var y: usize = 0;
-    while (y < self.block_height) : (y += y_step) {
-        var x: usize = 0;
-        while (x < self.block_width) : (x += x_step) {
-            const v_max = self.vertical_sampling_factor_max;
-            const h_max = self.horizontal_sampling_factor_max;
-
-            const cbcr_block = &self.block_storage[y * self.block_width_actual + x];
-
-            var v: usize = v_max;
-            while (v > 0) {
-                v -= 1;
-                var h: usize = h_max;
-                while (h > 0) {
-                    h -= 1;
-                    if (y + v >= self.block_height or x + h >= self.block_width) continue;
-
-                    const y_block = &self.block_storage[(y + v) * self.block_width_actual + (x + h)];
-                    yCbCrToRgbBlock(self, y_block, cbcr_block, v, h);
-                }
-            }
-        }
-    }
+fn toLevels(values: @Vector(Upsampler.lanes, i32)) @Vector(Upsampler.lanes, u8) {
+    return @intCast(std.math.clamp(values, @as(@TypeOf(values), @splat(0)), @as(@TypeOf(values), @splat(255))));
 }
 
 pub fn dequantizeBlocks(self: *Frame) Image.ReadError!void {

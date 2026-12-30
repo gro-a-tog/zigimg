@@ -89,9 +89,9 @@ test "Read the tuba properly" {
         try std.testing.expect(pixels == .rgb24);
 
         // Just for fun, let's sample a few pixels. :^)
-        try helpers.expectEq(pixels.rgb24[(126 * 512 + 163)], zigimg.color.Rgb24.from.rgb(0xAC, 0x78, 0x54));
-        try helpers.expectEq(pixels.rgb24[(265 * 512 + 284)], zigimg.color.Rgb24.from.rgb(0x37, 0x30, 0x33));
-        try helpers.expectEq(pixels.rgb24[(431 * 512 + 300)], zigimg.color.Rgb24.from.rgb(0xFE, 0xE7, 0xC9));
+        try helpers.expectEq(pixels.rgb24[(126 * 512 + 163)], zigimg.color.Rgb24.from.rgb(0xAD, 0x79, 0x54));
+        try helpers.expectEq(pixels.rgb24[(265 * 512 + 284)], zigimg.color.Rgb24.from.rgb(0x37, 0x31, 0x33));
+        try helpers.expectEq(pixels.rgb24[(431 * 512 + 300)], zigimg.color.Rgb24.from.rgb(0xFF, 0xE8, 0xC9));
     }
 }
 
@@ -333,6 +333,35 @@ test "Round colors to the nearest level" {
     defer image.deinit(helpers.zigimg_test_allocator);
 
     try std.testing.expectEqualSlices(u8, &color_bytes, image.rawBytes());
+}
+
+/// Expects the pixels that djpeg reads from the fixture `name` (made by
+/// tests/fixtures/jpeg/gen.sh).
+fn expectFixture(comptime name: []const u8) !void {
+    var image = try Image.fromMemory(helpers.zigimg_test_allocator, @embedFile("../fixtures/jpeg/" ++ name ++ ".jpg"));
+    defer image.deinit(helpers.zigimg_test_allocator);
+
+    try std.testing.expect(image.pixels == .rgb24);
+    try std.testing.expectEqualSlices(u8, @embedFile("../fixtures/jpeg/" ++ name ++ ".rgb"), image.rawBytes());
+}
+
+test "Blend halved colors with their neighbors" {
+    try expectFixture("blend_420");
+    try expectFixture("blend_422");
+    try expectFixture("blend_440");
+}
+
+test "Blend halved colors in pictures a few pixels wide" {
+    // Up to a width of four, the colors have too few samples across to blend.
+    try expectFixture("blend_420_1x5");
+    try expectFixture("blend_420_2x5");
+    try expectFixture("blend_420_4x5");
+    try expectFixture("blend_420_5x5");
+    try expectFixture("blend_420_5x1");
+}
+
+test "Repeat colors of a quarter of the width" {
+    try expectFixture("repeat_411");
 }
 
 test "JPEG writer quality tests" {
