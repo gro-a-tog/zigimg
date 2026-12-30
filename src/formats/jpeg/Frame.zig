@@ -14,6 +14,7 @@ const IDCTMultipliers = @import("utils.zig").IDCTMultipliers;
 const MAX_COMPONENTS = @import("utils.zig").MAX_COMPONENTS;
 const MAX_BLOCKS = @import("utils.zig").MAX_BLOCKS;
 const Block = @import("utils.zig").Block;
+const StoredBlock = @import("utils.zig").StoredBlock;
 
 const Frame = @This();
 const IDCT1DResult = struct { i32, i32, i32, i32, i32, i32, i32, i32 };
@@ -29,19 +30,32 @@ frame_header: FrameHeader,
 quantization_tables: *[4]?QuantizationTable,
 dc_huffman_tables: *[4]?HuffmanTable,
 ac_huffman_tables: *[4]?HuffmanTable,
-block_storage: [][MAX_COMPONENTS]Block,
+/// The blocks of all components, which `planes` divides.
+block_storage: []StoredBlock,
+planes: [MAX_COMPONENTS]Plane,
 frame_type: Markers = undefined,
 
-block_height: u32 = 0,
-block_width: u32 = 0,
-block_width_actual: u32 = 0,
-block_height_actual: u32 = 0,
+mcus_across: usize,
+mcus_down: usize,
 
 horizontal_sampling_factor_max: usize = 0,
 vertical_sampling_factor_max: usize = 0,
 
 const JPEG_DEBUG = false;
 
+/// The blocks of one component, those that only fill the last MCUs too.
+pub const Plane = struct {
+    blocks: []StoredBlock = &.{},
+    blocks_across: usize = 0,
+
+    /// The blocks of row `y`, from the left.
+    pub fn row(self: Plane, y: usize) []StoredBlock {
+        return self.blocks[y * self.blocks_across ..][0..self.blocks_across];
+    }
+};
+
+/// Returns `error.ImageTooBig` where the coefficients take more than
+/// `Image.max_pixel_bytes`.
 pub fn read(allocator: std.mem.Allocator, frame_type: Markers, quantization_tables: *[4]?QuantizationTable, dc_huffman_tables: *[4]?HuffmanTable, ac_huffman_tables: *[4]?HuffmanTable, reader: *std.Io.Reader) Image.ReadError!Frame {
     var frame_header = try FrameHeader.read(allocator, reader);
     errdefer frame_header.deinit();
@@ -49,14 +63,27 @@ pub fn read(allocator: std.mem.Allocator, frame_type: Markers, quantization_tabl
     const horizontal_sampling_factor_max = frame_header.getMaxHorizontalSamplingFactor();
     const vertical_sampling_factor_max = frame_header.getMaxVerticalSamplingFactor();
 
-    const mcu_width = 8 * horizontal_sampling_factor_max;
-    const mcu_height = 8 * vertical_sampling_factor_max;
-    const width_actual = ((frame_header.width + mcu_width - 1) / mcu_width) * mcu_width;
+    const mcus_across = std.math.divCeil(usize, frame_header.width, 8 * horizontal_sampling_factor_max) catch unreachable;
+    const mcus_down = std.math.divCeil(usize, frame_header.height, 8 * vertical_sampling_factor_max) catch unreachable;
+    var blocks_per_mcu: usize = 0;
+    for (frame_header.components) |component| {
+        blocks_per_mcu += @as(usize, component.horizontal_sampling_factor) * component.vertical_sampling_factor;
+    }
+    const block_count = mcus_across * mcus_down * blocks_per_mcu;
+    if (block_count > Image.max_pixel_bytes / @sizeOf(StoredBlock)) return Image.ReadError.ImageTooBig;
 
-    const height_actual = ((frame_header.height + mcu_height - 1) / mcu_height) * mcu_height;
-    const block_storage = try allocator.alloc([MAX_COMPONENTS]Block, width_actual * height_actual / 64);
+    const block_storage = try allocator.alloc(StoredBlock, block_count);
     // A coefficient that no scan holds is zero.
-    @memset(block_storage, @splat(@splat(0)));
+    @memset(block_storage, @splat(0));
+
+    var planes: [MAX_COMPONENTS]Plane = @splat(.{});
+    var rest = block_storage;
+    for (frame_header.components, planes[0..frame_header.components.len]) |component, *plane| {
+        const blocks_across = mcus_across * component.horizontal_sampling_factor;
+        const blocks_down = mcus_down * component.vertical_sampling_factor;
+        plane.* = .{ .blocks = rest[0 .. blocks_across * blocks_down], .blocks_across = blocks_across };
+        rest = rest[plane.blocks.len..];
+    }
 
     return .{
         .allocator = allocator,
@@ -66,10 +93,9 @@ pub fn read(allocator: std.mem.Allocator, frame_type: Markers, quantization_tabl
         .ac_huffman_tables = ac_huffman_tables,
         .frame_type = frame_type,
         .block_storage = block_storage,
-        .block_height_actual = @intCast((height_actual + 7) / 8),
-        .block_width_actual = @intCast((width_actual + 7) / 8),
-        .block_height = (frame_header.height + 7) / 8,
-        .block_width = (frame_header.width + 7) / 8,
+        .planes = planes,
+        .mcus_across = mcus_across,
+        .mcus_down = mcus_down,
         .horizontal_sampling_factor_max = horizontal_sampling_factor_max,
         .vertical_sampling_factor_max = vertical_sampling_factor_max,
     };
@@ -80,49 +106,31 @@ pub fn deinit(self: *Frame) void {
     self.frame_header.deinit();
 }
 
-/// Where in `block_storage` the block of `component` is that stands in column
-/// `x` and row `y` of its own blocks. An MCU holds as many of them across and
-/// down as the sampling factors of the component say.
-pub fn blockIndex(self: *const Frame, component: usize, x: usize, y: usize) usize {
-    const across: usize = self.frame_header.components[component].horizontal_sampling_factor;
-    const down: usize = self.frame_header.components[component].vertical_sampling_factor;
-    const block_x = x / across * self.horizontal_sampling_factor_max + x % across;
-    const block_y = y / down * self.vertical_sampling_factor_max + y % down;
-    return block_y * self.block_width_actual + block_x;
+/// How many blocks of `component` across and down the picture shows.
+pub fn shownBlocks(self: *const Frame, component: usize) struct { usize, usize } {
+    const factors = self.frame_header.components[component];
+    const width: usize = @as(usize, self.frame_header.width) * factors.horizontal_sampling_factor;
+    const height: usize = @as(usize, self.frame_header.height) * factors.vertical_sampling_factor;
+    return .{
+        std.math.divCeil(usize, width, 8 * self.horizontal_sampling_factor_max) catch unreachable,
+        std.math.divCeil(usize, height, 8 * self.vertical_sampling_factor_max) catch unreachable,
+    };
 }
 
 pub fn renderToPixels(self: *Frame, pixels: *color.PixelStorage) Image.ReadError!void {
     switch (self.frame_header.components.len) {
-        1 => try self.renderToPixelsGrayscale(pixels.grayscale8), // Grayscale images is non-interleaved
+        1 => self.renderToPixelsGrayscale(pixels.grayscale8), // Grayscale images is non-interleaved
         3 => try self.renderToPixelsRgb(pixels.rgb24),
         else => unreachable,
     }
 }
 
-fn renderToPixelsGrayscale(self: *Frame, pixels: []color.Grayscale8) Image.ReadError!void {
-    var block_y: usize = 0;
-    while (block_y < self.block_height) : (block_y += 1) {
-        const pixel_y = block_y * 8;
-
-        var block_x: usize = 0;
-        while (block_x < self.block_width) : (block_x += 1) {
-            const block_index = block_y * self.block_width_actual + block_x;
-
-            const pixel_x = block_x * 8;
-
-            for (0..8) |y| {
-                for (0..8) |x| {
-                    if (pixel_y + y >= self.frame_header.height or pixel_x + x >= self.frame_header.width) {
-                        continue;
-                    }
-                    const pixel_index = (pixel_y + y) * self.frame_header.width + (pixel_x + x);
-                    const Y = self.block_storage[block_index][0][y * 8 + x];
-
-                    pixels[pixel_index] = .{
-                        .value = @intCast(std.math.clamp(Y + 128, 0, 255)),
-                    };
-                }
-            }
+fn renderToPixelsGrayscale(self: *Frame, pixels: []color.Grayscale8) void {
+    const width: usize = self.frame_header.width;
+    for (0..self.frame_header.height) |y| {
+        const blocks = self.planes[0].row(y / 8);
+        for (pixels[y * width ..][0..width], 0..) |*pixel, x| {
+            pixel.value = @intCast(blocks[x / 8][(y % 8) * 8 + x % 8] + 128);
         }
     }
 }
@@ -179,72 +187,23 @@ fn toLevels(values: @Vector(Upsampler.lanes, i32)) @Vector(Upsampler.lanes, u8) 
     return @intCast(std.math.clamp(values, @as(@TypeOf(values), @splat(0)), @as(@TypeOf(values), @splat(255))));
 }
 
-pub fn dequantizeBlocks(self: *Frame) Image.ReadError!void {
-    for (self.frame_header.components) |component| {
-        if (self.quantization_tables[component.quantization_table_id] == null) {
+/// Turns the coefficients of each block that the picture shows into samples
+/// less 128.
+pub fn transformBlocks(self: *Frame) Image.ReadError!void {
+    for (self.frame_header.components, self.planes[0..self.frame_header.components.len], 0..) |component, plane, i| {
+        const quantization_table = self.quantization_tables[component.quantization_table_id] orelse
             return Image.ReadError.InvalidData;
-        }
-    }
-
-    const y_step = self.vertical_sampling_factor_max;
-    const x_step = self.horizontal_sampling_factor_max;
-
-    var y: usize = 0;
-    while (y < self.block_height) : (y += y_step) {
-        var x: usize = 0;
-        while (x < self.block_width) : (x += x_step) {
-            for (self.frame_header.components, 0..) |component, component_id| {
-                const quantization_table = self.quantization_tables[component.quantization_table_id].?;
-                const v_max = component.vertical_sampling_factor;
-                const h_max = component.horizontal_sampling_factor;
-
-                for (0..v_max) |v| {
-                    for (0..h_max) |h| {
-                        const block_id = (y + v) * self.block_width_actual + (x + h);
-                        const block = &self.block_storage[block_id][component_id];
-                        if (y + v >= self.block_height) {
-                            @memset(block, 0);
-                            continue;
-                        }
-
-                        switch (quantization_table) {
-                            .q8 => |q8| {
-                                for (0..64) |sample_id| {
-                                    block[sample_id] = std.math.mul(
-                                        i32,
-                                        block[sample_id],
-                                        q8[sample_id],
-                                    ) catch return Image.ReadError.Unsupported;
-                                }
-                            },
-                            .q16 => return Image.ReadError.Unsupported,
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-pub fn idctBlocks(self: *Frame) Image.ReadError!void {
-    const y_step = self.vertical_sampling_factor_max;
-    const x_step = self.horizontal_sampling_factor_max;
-
-    var y: usize = 0;
-    while (y < self.block_height) : (y += y_step) {
-        var x: usize = 0;
-        while (x < self.block_width) : (x += x_step) {
-            for (self.frame_header.components, 0..) |component, component_id| {
-                const v_max = component.vertical_sampling_factor;
-                const h_max = component.horizontal_sampling_factor;
-
-                for (0..v_max) |v| {
-                    for (0..h_max) |h| {
-                        const block_id = (y + v) * self.block_width_actual + (x + h);
-                        const block = &self.block_storage[block_id][component_id];
-                        try idctBlock(block);
-                    }
-                }
+        const quantizers: @Vector(64, i32) = switch (quantization_table) {
+            .q8 => |q8| @as(@Vector(64, u8), q8),
+            .q16 => return Image.ReadError.Unsupported,
+        };
+        const across, const down = self.shownBlocks(i);
+        for (0..down) |y| {
+            for (plane.row(y)[0..across]) |*stored| {
+                const coefficients: @Vector(64, i32) = @as(@Vector(64, i16), stored.*);
+                var block: Block = coefficients * quantizers;
+                try idctBlock(&block);
+                stored.* = @as(@Vector(64, i16), @intCast(@as(@Vector(64, i32), block)));
             }
         }
     }

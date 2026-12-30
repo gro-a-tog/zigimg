@@ -96,7 +96,7 @@ pub const JPEG = struct {
                 else => unreachable,
             }
 
-            const pixel_count = @as(usize, @intCast(frame.frame_header.width)) * @as(usize, @intCast(frame.frame_header.height));
+            const pixel_count = try Image.countPixels(frame.frame_header.width, frame.frame_header.height, pixel_format, 1);
             pixels_opt.* = try color.PixelStorage.init(self.allocator, pixel_format, pixel_count);
         } else {
             return Image.ReadError.InvalidData;
@@ -182,8 +182,7 @@ pub const JPEG = struct {
         }
 
         if (self.frame) |*frame| {
-            try frame.dequantizeBlocks();
-            try frame.idctBlocks();
+            try frame.transformBlocks();
             try frame.renderToPixels(&pixels_opt.*.?);
 
             return frame.*;

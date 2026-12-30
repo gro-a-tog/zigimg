@@ -4,6 +4,9 @@ const std = @import("std");
 pub const MAX_COMPONENTS = 3;
 pub const MAX_BLOCKS = 8;
 pub const Block = [64]i32;
+/// The coefficients of a block, and after the inverse transform its samples
+/// less 128, as a frame keeps them.
+pub const StoredBlock = [64]i16;
 
 // See figure A.6 in T.81.
 // zig fmt: off

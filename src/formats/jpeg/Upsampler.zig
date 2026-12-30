@@ -140,15 +140,10 @@ fn samples(self: *Upsampler, y: usize) []const i16 {
     if (self.kept_rows[y % 2] == y) return kept;
     self.kept_rows[y % 2] = y;
 
-    const blocks = self.frame.block_storage[self.frame.blockIndex(self.component, 0, y / 8)..];
+    const blocks = self.frame.planes[self.component].row(y / 8);
     var x: usize = 0;
-    var mcu: usize = 0;
-    while (x < self.width) : (mcu += self.across_max) {
-        for (blocks[mcu..][0..self.across]) |*block| {
-            const levels: @Vector(8, i32) = block[self.component][(y % 8) * 8 ..][0..8].*;
-            kept[lanes + x ..][0..8].* = @as(@Vector(8, i16), @intCast(levels));
-            x += 8;
-        }
+    while (x < self.width) : (x += 8) {
+        kept[lanes + x ..][0..8].* = blocks[x / 8][(y % 8) * 8 ..][0..8].*;
     }
     kept[lanes - 1] = kept[lanes];
     kept[lanes + self.width] = kept[lanes + self.width - 1];

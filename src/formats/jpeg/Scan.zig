@@ -9,7 +9,7 @@ const FrameHeader = @import("FrameHeader.zig");
 const Frame = @import("Frame.zig");
 const HuffmanReader = @import("huffman.zig").Reader;
 
-const Block = @import("utils.zig").Block;
+const StoredBlock = @import("utils.zig").StoredBlock;
 const ZigzagOffsets = @import("utils.zig").ZigzagOffsets;
 
 const Scan = @This();
@@ -125,18 +125,10 @@ pub fn performScan(frame: *const Frame, restart_interval: u16, read_stream: *io.
     // The MCU of a scan with one component is a block, and the blocks that
     // only fill the last MCUs of the frame are left out (T.81, A.2.2).
     const is_interleaved = self.component_count != 1;
-    const mcus_across, const mcus_down = if (is_interleaved) .{
-        divCeil(frame.block_width, frame.horizontal_sampling_factor_max),
-        divCeil(frame.block_height, frame.vertical_sampling_factor_max),
-    } else blk: {
-        const factors = header.components[component_indices[0]];
-        const width: usize = @as(usize, header.width) * factors.horizontal_sampling_factor;
-        const height: usize = @as(usize, header.height) * factors.vertical_sampling_factor;
-        break :blk .{
-            divCeil(width, 8 * frame.horizontal_sampling_factor_max),
-            divCeil(height, 8 * frame.vertical_sampling_factor_max),
-        };
-    };
+    const mcus_across, const mcus_down = if (is_interleaved)
+        .{ frame.mcus_across, frame.mcus_down }
+    else
+        frame.shownBlocks(component_indices[0]);
 
     var skips: u32 = 0;
     for (0..mcus_down) |mcu_y| {
@@ -149,16 +141,11 @@ pub fn performScan(frame: *const Frame, restart_interval: u16, read_stream: *io.
 
             for (self.components[0..self.component_count], component_indices[0..self.component_count]) |*component, index| {
                 const factors = header.components[index];
-                const first_block, const down: usize, const across: usize = if (is_interleaved) .{
-                    mcu_y * frame.vertical_sampling_factor_max * frame.block_width_actual + mcu_x * frame.horizontal_sampling_factor_max,
-                    factors.vertical_sampling_factor,
-                    factors.horizontal_sampling_factor,
-                } else .{ frame.blockIndex(index, mcu_x, mcu_y), 1, 1 };
-
+                const down: usize = if (is_interleaved) factors.vertical_sampling_factor else 1;
+                const across: usize = if (is_interleaved) factors.horizontal_sampling_factor else 1;
                 for (0..down) |v| {
-                    for (0..across) |h| {
-                        const block = &frame.block_storage[first_block + v * frame.block_width_actual + h][index];
-
+                    const blocks = frame.planes[index].row(mcu_y * down + v)[mcu_x * across ..][0..across];
+                    for (blocks) |*block| {
                         self.reader.fillBits(24) catch {};
                         if (frame.frame_type == Markers.sof0) {
                             try self.decodeBlockBaseline(&component.*.?, block, index);
@@ -172,11 +159,12 @@ pub fn performScan(frame: *const Frame, restart_interval: u16, read_stream: *io.
     }
 }
 
-fn divCeil(numerator: usize, denominator: usize) usize {
-    return std.math.divCeil(usize, numerator, denominator) catch unreachable;
+/// A coefficient as a frame keeps it. No picture of 8 bits needs more.
+fn toStored(coefficient: i32) error{Unsupported}!i16 {
+    return std.math.cast(i16, coefficient) orelse error.Unsupported;
 }
 
-fn decodeBlockProgressive(self: *Scan, component: *const ScanComponentSpec, block: *Block, component_index: usize, skips: *u32) Image.ReadError!void {
+fn decodeBlockProgressive(self: *Scan, component: *const ScanComponentSpec, block: *StoredBlock, component_index: usize, skips: *u32) Image.ReadError!void {
     if (self.start_of_spectral_selection == 0) {
         if (self.approximation_high == 0) {
             self.reader.setHuffmanTable(&self.frame.dc_huffman_tables[component.dc_table_selector].?);
@@ -185,10 +173,10 @@ fn decodeBlockProgressive(self: *Scan, component: *const ScanComponentSpec, bloc
             const diff = try self.reader.readMagnitudeCoded(@intCast(maybe_magnitude));
             const dc_coefficient = diff +% self.prediction_values[component_index];
             self.prediction_values[component_index] = dc_coefficient;
-            block[0] = dc_coefficient << self.approximation_low;
+            block[0] = try toStored(dc_coefficient << self.approximation_low);
         } else if (self.approximation_high != 0) {
-            const bit: u32 = try self.reader.readBits(1);
-            block[0] +%= @bitCast(bit << self.approximation_low);
+            const bit: i32 = @intCast(try self.reader.readBits(1));
+            block[0] +%= @intCast(bit << self.approximation_low);
         }
     } else if (self.start_of_spectral_selection != 0) {
         self.reader.setHuffmanTable(&self.frame.ac_huffman_tables[component.ac_table_selector].?);
@@ -215,18 +203,18 @@ fn decodeBlockProgressive(self: *Scan, component: *const ScanComponentSpec, bloc
 
                     ac += zero_run_length;
                     if (ac > 63) return Image.ReadError.InvalidData;
-                    block[ZigzagOffsets[ac]] = coeff << self.approximation_low;
+                    block[ZigzagOffsets[ac]] = try toStored(coeff << self.approximation_low);
                     ac += 1;
                 }
             }
 
             if (skips.* > 0) skips.* -= 1;
         } else if (self.approximation_high != 0) {
-            const bit: i32 = @as(i32, 1) << self.approximation_low;
+            const bit = @as(i16, 1) << self.approximation_low;
             var ac: usize = self.start_of_spectral_selection;
             if (skips.* == 0) {
                 while (ac <= self.end_of_spectral_selection) {
-                    var coeff: i32 = 0;
+                    var coeff: i16 = 0;
                     const zero_run_length_and_magnitude = try self.reader.readCode();
                     var zero_run_length = zero_run_length_and_magnitude >> 4;
                     const maybe_magnitude = zero_run_length_and_magnitude & 0x0F;
@@ -279,7 +267,7 @@ fn decodeBlockProgressive(self: *Scan, component: *const ScanComponentSpec, bloc
     }
 }
 
-fn decodeBlockBaseline(self: *Scan, component: *const ScanComponentSpec, block: *Block, component_destination: usize) Image.ReadError!void {
+fn decodeBlockBaseline(self: *Scan, component: *const ScanComponentSpec, block: *StoredBlock, component_destination: usize) Image.ReadError!void {
     // decode DC coefficient
     self.reader.setHuffmanTable(&self.frame.dc_huffman_tables[component.dc_table_selector].?);
     var maybe_magnitude = try self.reader.readCode();
@@ -288,7 +276,7 @@ fn decodeBlockBaseline(self: *Scan, component: *const ScanComponentSpec, block: 
     const dc_coefficient = diff +% self.prediction_values[component_destination];
     self.prediction_values[component_destination] = dc_coefficient;
 
-    block[0] = dc_coefficient;
+    block[0] = try toStored(dc_coefficient);
 
     // decode AC coefficients
     self.reader.setHuffmanTable(&self.frame.ac_huffman_tables[component.ac_table_selector].?);
