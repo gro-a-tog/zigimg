@@ -349,6 +349,7 @@ test "Blend halved colors with their neighbors" {
     try expectFixture("blend_420");
     try expectFixture("blend_422");
     try expectFixture("blend_440");
+    try expectFixture("blend_420_progressive");
 }
 
 test "Blend halved colors in pictures a few pixels wide" {
@@ -362,6 +363,14 @@ test "Blend halved colors in pictures a few pixels wide" {
 
 test "Repeat colors of a quarter of the width" {
     try expectFixture("repeat_411");
+}
+
+test "Read restart intervals that are no whole row" {
+    try expectFixture("restart_420");
+}
+
+test "Read scans of one component that has several blocks in an MCU" {
+    try expectFixture("restart_422_progressive");
 }
 
 test "JPEG writer quality tests" {

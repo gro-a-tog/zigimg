@@ -26,9 +26,12 @@ fixture() {
 fixture blend_420 35 37 -sample 2x2
 fixture blend_422 35 37 -sample 2x1
 fixture blend_440 35 37 -sample 1x2
+fixture blend_420_progressive 35 37 -sample 2x2 -progressive
 fixture blend_420_1x5 1 5 -sample 2x2
 fixture blend_420_2x5 2 5 -sample 2x2
 fixture blend_420_4x5 4 5 -sample 2x2
 fixture blend_420_5x5 5 5 -sample 2x2
 fixture blend_420_5x1 5 1 -sample 2x2
 fixture repeat_411 35 37 -sample 4x1
+fixture restart_420 35 37 -sample 2x2 -restart 2B
+fixture restart_422_progressive 35 37 -sample 2x2,1x2,1x2 -progressive -restart 3B

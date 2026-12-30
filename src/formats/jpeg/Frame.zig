@@ -54,6 +54,8 @@ pub fn read(allocator: std.mem.Allocator, frame_type: Markers, quantization_tabl
 
     const height_actual = ((frame_header.height + mcu_height - 1) / mcu_height) * mcu_height;
     const block_storage = try allocator.alloc([MAX_COMPONENTS]Block, width_actual * height_actual / 64);
+    // A coefficient that no scan holds is zero.
+    @memset(block_storage, @splat(@splat(0)));
 
     var self = Frame{
         .allocator = allocator,

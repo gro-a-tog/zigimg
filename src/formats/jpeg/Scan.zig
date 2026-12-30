@@ -119,57 +119,67 @@ pub fn init(frame: *const Frame, read_stream: *io.ReadStream) Image.ReadError!Sc
 /// This should implement section E.2.3 of t-81 1992.
 pub fn performScan(frame: *const Frame, restart_interval: u16, read_stream: *io.ReadStream) Image.ReadError!void {
     var self = try Scan.init(frame, read_stream);
+    const header = &frame.frame_header;
+
+    var component_indices: [4]usize = undefined;
+    for (self.components[0..self.component_count], component_indices[0..self.component_count]) |component, *index| {
+        index.* = for (header.components, 0..) |frame_component, i| {
+            if (frame_component.id == component.?.component_id) break i;
+        } else return Image.ReadError.InvalidData;
+    }
+
+    // The MCU of a scan with one component is a block, and the blocks that
+    // only fill the last MCUs of the frame are left out (T.81, A.2.2).
+    const is_interleaved = self.component_count != 1;
+    const mcus_across, const mcus_down = if (is_interleaved) .{
+        divCeil(frame.block_width, frame.horizontal_sampling_factor_max),
+        divCeil(frame.block_height, frame.vertical_sampling_factor_max),
+    } else blk: {
+        const factors = header.components[component_indices[0]];
+        const width: usize = @as(usize, header.width) * factors.horizontal_sampling_factor;
+        const height: usize = @as(usize, header.height) * factors.vertical_sampling_factor;
+        break :blk .{
+            divCeil(width, 8 * frame.horizontal_sampling_factor_max),
+            divCeil(height, 8 * frame.vertical_sampling_factor_max),
+        };
+    };
 
     var skips: u32 = 0;
-
-    const noninterleaved = self.component_count == 1 and self.components[0].?.component_id == 1;
-
-    const y_step = if (noninterleaved) 1 else frame.vertical_sampling_factor_max;
-    const x_step = if (noninterleaved) 1 else frame.horizontal_sampling_factor_max;
-
-    var y: usize = 0;
-    while (y < self.frame.block_height) : (y += y_step) {
-        var x: usize = 0;
-        while (x < self.frame.block_width) : (x += x_step) {
-            const mcu_id = y * self.frame.block_width_actual + x;
-
-            if (restart_interval != 0 and mcu_id % (restart_interval * y_step * x_step) == 0) {
+    for (0..mcus_down) |mcu_y| {
+        for (0..mcus_across) |mcu_x| {
+            if (restart_interval != 0 and (mcu_y * mcus_across + mcu_x) % restart_interval == 0) {
                 self.reader.flushBits();
                 self.prediction_values = @splat(0);
                 skips = 0;
             }
-            for (0..self.component_count) |index| {
-                const component: ScanComponentSpec = self.components[index].?;
 
-                var component_index: usize = undefined;
-                var v_max: usize = undefined;
-                var h_max: usize = undefined;
+            for (self.components[0..self.component_count], component_indices[0..self.component_count]) |*component, index| {
+                const factors = header.components[index];
+                const first_block, const down: usize, const across: usize = if (is_interleaved) .{
+                    mcu_y * frame.vertical_sampling_factor_max * frame.block_width_actual + mcu_x * frame.horizontal_sampling_factor_max,
+                    factors.vertical_sampling_factor,
+                    factors.horizontal_sampling_factor,
+                } else .{ frame.blockIndex(index, mcu_x, mcu_y), 1, 1 };
 
-                for (self.frame.frame_header.components, 0..) |frame_component, i| {
-                    if (frame_component.id == component.component_id) {
-                        component_index = i;
-                        v_max = if (noninterleaved) 1 else frame_component.vertical_sampling_factor;
-                        h_max = if (noninterleaved) 1 else frame_component.horizontal_sampling_factor;
-                        break;
-                    }
-                }
-
-                for (0..v_max) |v| {
-                    for (0..h_max) |h| {
-                        const block_id = (y + v) * self.frame.block_width_actual + (x + h);
-                        const block = &self.frame.block_storage[block_id][component_index];
+                for (0..down) |v| {
+                    for (0..across) |h| {
+                        const block = &frame.block_storage[first_block + v * frame.block_width_actual + h][index];
 
                         self.reader.fillBits(24) catch {};
-                        if (self.frame.frame_type == Markers.sof0) {
-                            try self.decodeBlockBaseline(&component, block, component_index);
-                        } else if (self.frame.frame_type == Markers.sof2) {
-                            try self.decodeBlockProgressive(&component, block, component_index, &skips);
+                        if (frame.frame_type == Markers.sof0) {
+                            try self.decodeBlockBaseline(&component.*.?, block, index);
+                        } else if (frame.frame_type == Markers.sof2) {
+                            try self.decodeBlockProgressive(&component.*.?, block, index, &skips);
                         }
                     }
                 }
             }
         }
     }
+}
+
+fn divCeil(numerator: usize, denominator: usize) usize {
+    return std.math.divCeil(usize, numerator, denominator) catch unreachable;
 }
 
 fn decodeBlockProgressive(self: *Scan, component: *const ScanComponentSpec, block: *Block, component_index: usize, skips: *u32) Image.ReadError!void {
@@ -300,12 +310,7 @@ fn decodeBlockBaseline(self: *Scan, component: *const ScanComponentSpec, block: 
     while (ac < 64) : (ac += 1) {
         const zero_run_length_and_magnitude = try self.reader.readCode();
         // 00 == EOB
-        if (zero_run_length_and_magnitude == 0x00) {
-            while (ac < 64) : (ac += 1) {
-                block[ZigzagOffsets[ac]] = 0;
-            }
-            return;
-        }
+        if (zero_run_length_and_magnitude == 0x00) return;
 
         const zero_run_length = zero_run_length_and_magnitude >> 4;
         maybe_magnitude = zero_run_length_and_magnitude & 0xF;
@@ -313,11 +318,7 @@ fn decodeBlockBaseline(self: *Scan, component: *const ScanComponentSpec, block: 
 
         const ac_coefficient: i11 = @intCast(try self.reader.readMagnitudeCoded(@intCast(maybe_magnitude)));
 
-        for (0..zero_run_length) |_| {
-            block[ZigzagOffsets[ac]] = 0;
-            ac += 1;
-        }
-
+        ac += zero_run_length;
         block[ZigzagOffsets[ac]] = ac_coefficient;
     }
 }
