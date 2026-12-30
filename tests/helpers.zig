@@ -81,3 +81,25 @@ fn readFixture(gpa: std.mem.Allocator, bytes: []const u8) !void {
     var image = try zigimg.Image.fromMemory(gpa, bytes);
     image.deinit(gpa);
 }
+
+/// Reads files of `fixtures/small`, each of which has to show the raw RGBA
+/// that stands beside it. Damaged, it may be refused, and may not crash or
+/// leak.
+pub fn expectSmall(comptime fixtures: []const [2][]const u8) !void {
+    const gpa = std.testing.allocator;
+    inline for (fixtures) |fixture| {
+        const name, const expected = fixture;
+        errdefer std.debug.print("in {s}\n", .{name});
+        const bytes = @embedFile("fixtures/small/" ++ name);
+
+        var image = try zigimg.Image.fromMemory(gpa, bytes);
+        defer image.deinit(gpa);
+        try std.testing.expectEqual(17, image.width);
+        try std.testing.expectEqual(5, image.height);
+        try image.convert(gpa, .rgba32);
+        try std.testing.expectEqualSlices(u8, @embedFile("fixtures/small/" ++ expected ++ ".rgba"), image.rawBytes());
+
+        try readDamaged(bytes, null);
+        try readWithoutMemory(bytes);
+    }
+}
