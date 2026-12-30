@@ -713,16 +713,17 @@ pub fn IndexedStorage(comptime T: type) type {
             std.debug.assert(palette_size <= PaletteSize);
 
             // Allocate the full capacity of the palette but reduce its length to the requested size
+            const indices = try allocator.alloc(T, pixel_count);
+            errdefer allocator.free(indices);
             var result = Self{
-                .indices = try allocator.alloc(T, pixel_count),
+                .indices = indices,
                 .palette = try allocator.alloc(Rgba32, PaletteSize),
             };
-
-            result.palette.len = palette_size;
 
             // Palette is filled with a opaque black by default. Having palette not use
             // alpha is a good heuristic for indexed PNG to not add the transparency chunk.
             @memset(result.palette, Rgba32.from.rgba(0, 0, 0, 255));
+            result.palette.len = palette_size;
             return result;
         }
 
@@ -736,6 +737,13 @@ pub fn IndexedStorage(comptime T: type) type {
         pub fn resizePalette(self: *Self, new_palette_size: usize) void {
             std.debug.assert(new_palette_size <= PaletteSize);
             self.palette.len = new_palette_size;
+        }
+
+        /// The color of the pixel at `index`. A pixel past the end of the palette
+        /// is opaque black, as libpng reads it.
+        pub fn getColor(self: Self, index: usize) Rgba32 {
+            const entry = self.indices[index];
+            return if (entry < self.palette.len) self.palette[entry] else Rgba32.from.rgba(0, 0, 0, 255);
         }
     };
 }
@@ -1410,11 +1418,11 @@ pub const PixelStorageIterator = struct {
 
         const result: ?Colorf32 = switch (self.pixels.*) {
             .invalid => Colorf32.from.rgb(0.0, 0.0, 0.0),
-            .indexed1 => |data| data.palette[data.indices[self.current_index]].to.color(Colorf32),
-            .indexed2 => |data| data.palette[data.indices[self.current_index]].to.color(Colorf32),
-            .indexed4 => |data| data.palette[data.indices[self.current_index]].to.color(Colorf32),
-            .indexed8 => |data| data.palette[data.indices[self.current_index]].to.color(Colorf32),
-            .indexed16 => |data| data.palette[data.indices[self.current_index]].to.color(Colorf32),
+            .indexed1 => |data| data.getColor(self.current_index).to.color(Colorf32),
+            .indexed2 => |data| data.getColor(self.current_index).to.color(Colorf32),
+            .indexed4 => |data| data.getColor(self.current_index).to.color(Colorf32),
+            .indexed8 => |data| data.getColor(self.current_index).to.color(Colorf32),
+            .indexed16 => |data| data.getColor(self.current_index).to.color(Colorf32),
             .grayscale1 => |data| data[self.current_index].to.color(Colorf32),
             .grayscale2 => |data| data[self.current_index].to.color(Colorf32),
             .grayscale4 => |data| data[self.current_index].to.color(Colorf32),

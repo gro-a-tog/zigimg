@@ -862,7 +862,7 @@ fn IndexedLargeToSmall(comptime source_format: PixelFormat, comptime destination
 
             // Second pass: assign indices
             for (0..source_indexed.indices.len) |index| {
-                destination_indexed.indices[index] = @truncate(quantizer.getPaletteIndex(source_indexed.palette[source_indexed.indices[index]]) catch return Image.ConvertError.QuantizeError);
+                destination_indexed.indices[index] = @truncate(quantizer.getPaletteIndex(source_indexed.getColor(index)) catch return Image.ConvertError.QuantizeError);
             }
         }
     };
@@ -876,7 +876,7 @@ fn IndexedToRgbColor(comptime source_format: PixelFormat, comptime destination_f
             const destination_type = @TypeOf(destination_pixels[0]);
 
             for (0..source_indexed.indices.len) |index| {
-                destination_pixels[index] = rgbaToRgb(destination_type, source_indexed.palette[source_indexed.indices[index]]);
+                destination_pixels[index] = rgbaToRgb(destination_type, source_indexed.getColor(index));
             }
         }
     };
@@ -890,7 +890,7 @@ fn IndexedToRgbaColor(comptime source_format: PixelFormat, comptime destination_
             const destination_type = @TypeOf(destination_pixels[0]);
 
             for (0..source_indexed.indices.len) |index| {
-                destination_pixels[index] = rgbaToRgba(destination_type, source_indexed.palette[source_indexed.indices[index]]);
+                destination_pixels[index] = rgbaToRgba(destination_type, source_indexed.getColor(index));
             }
         }
     };
@@ -899,8 +899,18 @@ fn IndexedToRgbaColor(comptime source_format: PixelFormat, comptime destination_
 fn indexedToRgba32(comptime source_format: PixelFormat, source: *const color.PixelStorage, destination: *color.PixelStorage) void {
     const source_indexed = @field(source, getFieldNameFromPixelFormat(source_format));
 
+    // A table with a color for every index saves the check that each is in the palette
+    if (source_format != .indexed16) {
+        var colors: [@TypeOf(source_indexed).PaletteSize]color.Rgba32 = @splat(color.Rgba32.from.rgba(0, 0, 0, 255));
+        @memcpy(colors[0..source_indexed.palette.len], source_indexed.palette);
+        for (destination.rgba32[0..source_indexed.indices.len], source_indexed.indices) |*pixel, index| {
+            pixel.* = colors[index];
+        }
+        return;
+    }
+
     for (0..source_indexed.indices.len) |index| {
-        destination.rgba32[index] = source_indexed.palette[source_indexed.indices[index]];
+        destination.rgba32[index] = source_indexed.getColor(index);
     }
 }
 
@@ -908,7 +918,7 @@ fn indexedToColorf32(comptime source_format: PixelFormat, source: *const color.P
     const source_indexed = @field(source, getFieldNameFromPixelFormat(source_format));
 
     for (0..source_indexed.indices.len) |index| {
-        destination.float32[index] = source_indexed.palette[source_indexed.indices[index]].to.color(color.Colorf32);
+        destination.float32[index] = source_indexed.getColor(index).to.color(color.Colorf32);
     }
 }
 
