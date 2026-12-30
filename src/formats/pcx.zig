@@ -15,6 +15,7 @@ const VGAPaletteIdentifier: u8 = 0x0C;
 pub const Compression = enum(u8) {
     none,
     rle,
+    _,
 };
 
 pub const PaletteInfo = enum(u16) {
@@ -389,12 +390,14 @@ pub const PCX = struct {
         }
     }
 
+    /// Zero where the header puts the right edge before the left one.
     pub fn width(self: PCX) usize {
-        return self.header.xmax - self.header.xmin + 1;
+        return @as(usize, self.header.xmax) + 1 -| self.header.xmin;
     }
 
+    /// Zero where the header puts the bottom edge above the top one.
     pub fn height(self: PCX) usize {
-        return self.header.ymax - self.header.ymin + 1;
+        return @as(usize, self.header.ymax) + 1 -| self.header.ymin;
     }
 
     pub fn read(self: *PCX, allocator: std.mem.Allocator, read_stream: *io.ReadStream) Image.ReadError!color.PixelStorage {
@@ -418,78 +421,42 @@ pub const PCX = struct {
         const image_width = self.width();
         const image_height = self.height();
 
-        const has_dummy_byte = (@as(i16, @bitCast(self.header.stride)) - @as(isize, @bitCast(image_width))) == 1;
-        const actual_width = if (has_dummy_byte) image_width + 1 else image_width;
+        const pixel_count = try Image.countPixels(image_width, image_height, pixel_format, 1);
+        const plane_size: usize = self.header.stride;
+        if (plane_size < (image_width * self.header.bpp + 7) / 8) {
+            return Image.ReadError.InvalidData;
+        }
 
-        var pixels = try color.PixelStorage.init(allocator, pixel_format, image_width * image_height);
+        var pixels = try color.PixelStorage.init(allocator, pixel_format, pixel_count);
         errdefer pixels.deinit(allocator);
+
+        const scanline = try allocator.alloc(u8, plane_size * self.header.planes);
+        defer allocator.free(scanline);
 
         var decoder = RLEDecoder.init(reader);
 
-        const scanline_length = (self.header.stride * self.header.planes);
-
-        var y: usize = 0;
-        while (y < image_height) : (y += 1) {
-            var offset: usize = 0;
-            var x: usize = 0;
-
-            const y_stride = y * image_width;
-
-            // read all pixels from the current row
-            while (offset < scanline_length and x < image_width) : (offset += 1) {
-                const byte = try decoder.readByte();
-                switch (pixels) {
-                    .indexed1 => |storage| {
-                        var i: usize = 0;
-                        while (i < 8) : (i += 1) {
-                            if (x < image_width) {
-                                storage.indices[y_stride + x] = @intCast((byte >> (7 - @as(u3, @intCast(i)))) & 0x01);
-                                x += 1;
-                            }
-                        }
-                    },
-                    .indexed4 => |storage| {
-                        storage.indices[y_stride + x] = @truncate(byte >> 4);
-                        x += 1;
-                        if (x < image_width) {
-                            storage.indices[y_stride + x] = @truncate(byte);
-                            x += 1;
-                        }
-                    },
-                    .indexed8 => |storage| {
-                        storage.indices[y_stride + x] = byte;
-                        x += 1;
-                    },
-                    .rgb24 => |storage| {
-                        if (has_dummy_byte and byte == 0x00) {
-                            continue;
-                        }
-                        const pixel_x = offset % (actual_width);
-                        const current_color = offset / (actual_width);
-                        switch (current_color) {
-                            0 => {
-                                storage[y_stride + pixel_x].r = byte;
-                            },
-                            1 => {
-                                storage[y_stride + pixel_x].g = byte;
-                            },
-                            2 => {
-                                storage[y_stride + pixel_x].b = byte;
-                            },
-                            else => {},
-                        }
-
-                        if (pixel_x > 0 and (pixel_x % self.header.planes) == 0) {
-                            x += 1;
-                        }
-                    },
-                    else => return Image.Error.Unsupported,
-                }
+        for (0..image_height) |y| {
+            switch (self.header.compression) {
+                .none => try reader.readSliceAll(scanline),
+                .rle => for (scanline) |*byte| {
+                    byte.* = try decoder.readByte();
+                },
+                _ => return Image.Error.Unsupported,
             }
 
-            // discard the rest of the bytes in the current row
-            while (offset < self.header.stride) : (offset += 1) {
-                _ = try decoder.readByte();
+            const row_start = y * image_width;
+            switch (pixels) {
+                .indexed1 => |storage| for (storage.indices[row_start..][0..image_width], 0..) |*index, x| {
+                    index.* = @truncate(scanline[x / 8] >> @intCast(7 - x % 8));
+                },
+                .indexed4 => |storage| for (storage.indices[row_start..][0..image_width], 0..) |*index, x| {
+                    index.* = @truncate(if (x % 2 == 0) scanline[x / 2] >> 4 else scanline[x / 2]);
+                },
+                .indexed8 => |storage| @memcpy(storage.indices[row_start..][0..image_width], scanline[0..image_width]),
+                .rgb24 => |storage| for (storage[row_start..][0..image_width], 0..) |*pixel, x| {
+                    pixel.* = color.Rgb24.from.rgb(scanline[x], scanline[plane_size + x], scanline[plane_size * 2 + x]);
+                },
+                else => return Image.Error.Unsupported,
             }
         }
 
@@ -513,7 +480,9 @@ pub const PCX = struct {
 
             if (pixels == .indexed8) {
                 const end_pos = try read_stream.getEndPos();
-                try read_stream.seekTo(end_pos - 769);
+                const palette_size = 1 + palette.len * 3;
+                if (end_pos < palette_size) return Image.ReadError.InvalidData;
+                try read_stream.seekTo(end_pos - palette_size);
 
                 if ((try reader.takeByte()) != VGAPaletteIdentifier) {
                     return Image.ReadError.InvalidData;

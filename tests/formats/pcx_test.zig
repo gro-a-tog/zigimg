@@ -626,3 +626,14 @@ test "Write PCX rgb24 (even width)" {
         try helpers.expectEq(pixels.rgb24[index].b, rainbow_test.pixels.rgb24[index].b);
     }
 }
+
+test "PCX: small pictures read whole, damaged and without memory" {
+    try helpers.expectSmall(&.{
+        .{ "bilevel.pcx", "bilevel" },
+        .{ "bilevel_rle.pcx", "bilevel" },
+        .{ "palette.pcx", "palette" },
+        .{ "palette_rle.pcx", "palette" },
+        .{ "rgb.pcx", "rgb" },
+        .{ "rgb_rle.pcx", "rgb" },
+    });
+}
