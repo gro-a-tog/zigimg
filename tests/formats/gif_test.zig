@@ -1131,3 +1131,52 @@ test "a GIF whose loop count and comment stand between a graphic control extensi
     try std.testing.expectEqual(0, frames[0].pixels.indexed1.indices[0]);
     try std.testing.expectEqual(1, frames[1].pixels.indexed1.indices[0]);
 }
+
+// Four by two, whose palette is black, red, green and blue. Its two frames, one
+// of them interlaced and with a palette of its own, come with a loop count, a
+// comment and a text.
+const small_gif = "GIF89a\x04\x00\x02\x00\x81\x00\x00" ++ "\x00\x00\x00\xff\x00\x00\x00\xff\x00\x00\x00\xff" ++
+    "\x21\xff\x0bNETSCAPE2.0\x03\x01\x02\x00\x00" ++
+    "\x21\xfe\x02hi\x00" ++
+    "\x21\x01\x0c\x00\x00\x00\x00\x04\x00\x02\x00\x01\x01\x01\x00\x02hi\x00" ++
+    "\x21\xf9\x04\x09\x05\x00\x03\x00" ++
+    "\x2c\x00\x00\x00\x00\x03\x00\x02\x00\x00\x02\x05\x0c\xc5\x71\x14\x53\x00" ++
+    "\x21\xf9\x04\x0d\x05\x00\x00\x00" ++
+    "\x2c\x01\x00\x00\x00\x03\x00\x02\x00\xc0\xff\xff\xff\x80\x80\x80\x02\x05\x0c\xc5\x71\x14\x53\x00\x3b";
+
+test "Refuse a damaged GIF" {
+    try helpers.readDamaged(small_gif, null);
+}
+
+test "Free what was read of a GIF when an allocation fails" {
+    try helpers.readWithoutMemory(small_gif);
+}
+
+test "Refuse a GIF of more memory than its limit" {
+    const gpa = std.testing.allocator;
+    const picture = "\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00\x3b";
+    try std.testing.expectError(error.InvalidData, zigimg.Image.fromMemory(gpa, "GIF89a\xff\xff\xff\xff\x80\x00\x00\x00\xff\x00\xff\x00\x00" ++ picture));
+    // A picture on the canvas can ask for as much
+    const canvas = "GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\xff\x00\xff\x00\x00";
+    try std.testing.expectError(error.InvalidData, zigimg.Image.fromMemory(gpa, canvas ++ "\x2c\x00\x00\x00\x00\xff\xff\xff\xff\x00\x02\x02\x44\x01\x00\x3b"));
+    // A value of more bits than a code has
+    try std.testing.expectError(error.InvalidData, zigimg.Image.fromMemory(gpa, canvas ++ "\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x0c\x02\x44\x01\x00\x3b"));
+}
+
+test "a picture of a GIF ends where the canvas does" {
+    const gpa = std.testing.allocator;
+    const canvas = "GIF89a\x02\x00\x02\x00\x81\x00\x00" ++ "\x00\x00\x00\xff\x00\x00\x00\xff\x00\x00\x00\xff";
+    // Three pixels, 1, 2 and 3, from the right column on
+    var image = try zigimg.Image.fromMemory(gpa, canvas ++ "\x2c\x01\x00\x00\x00\x03\x00\x01\x00\x00\x02\x03\x0c\xc5\x15\x00\x3b");
+    defer image.deinit(gpa);
+    try std.testing.expectEqualSlices(u2, &.{ 0, 1, 0, 0 }, image.pixels.indexed2.indices);
+}
+
+test "an interlaced picture of a GIF that is shorter than the canvas" {
+    const gpa = std.testing.allocator;
+    const canvas = "GIF89a\x01\x00\x0a\x00\x81\x00\x00" ++ "\x00\x00\x00\xff\x00\x00\x00\xff\x00\x00\x00\xff";
+    // The rows 0, 4, 2, 1 and 3 of five hold 0, 1, 2, 3 and 1
+    var image = try zigimg.Image.fromMemory(gpa, canvas ++ "\x2c\x00\x00\x01\x00\x01\x00\x05\x00\x40\x02\x05\x04\x43\x71\x4c\x01\x00\x3b");
+    defer image.deinit(gpa);
+    try std.testing.expectEqualSlices(u2, &.{ 0, 0, 3, 2, 1, 1, 0, 0, 0, 0 }, image.pixels.indexed2.indices);
+}

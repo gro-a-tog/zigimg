@@ -1,165 +1,161 @@
 const std = @import("std");
 const io = @import("../io.zig");
 
-// Implement a variable code size LZW decoder with support for clear code and end of information code required for GIF decoding
+/// Decodes codes of a growing size, with the clear code and the end code that
+/// GIF and TIFF put after the codes of the single values.
 pub fn Decoder(comptime endian: std.builtin.Endian) type {
     return struct {
-        area_allocator: std.heap.ArenaAllocator,
-        code_size: u8 = 0,
-        clear_code: u13 = 0,
-        initial_code_size: u8 = 0,
-        end_information_code: u13 = 0,
-        next_code: u13 = 0,
-        previous_code: ?u13 = null,
-        dictionary: std.array_hash_map.Auto(u13, []const u8),
+        allocator: std.mem.Allocator,
+        dictionary: *Dictionary,
+        /// The size in bits of the next code
+        code_size: u4,
+        initial_code_size: u4,
+        /// The number of the next string, `max_codes` when the dictionary is full
+        next_code: u16,
+        /// The code before the next one, null right after a clear code
+        previous_code: ?u12 = null,
+        /// Some encoders (eg. TIFF) increase the code size one code too early
+        early_change: u1,
+        is_ended: bool = false,
 
-        remaining_data: ?u13 = null,
-        remaining_bits: u4 = 0,
+        /// The bits that were read and are part of no code yet
+        bits: u32 = 0,
+        bit_count: u5 = 0,
 
-        // Some LZW encoders (eg. TIFF) increase the code size too early
-        early_change: u8 = 0,
+        const max_code_size = 12;
+        const max_codes = 1 << max_code_size;
 
-        const MaxCodeSize = 12;
-        const MaxDictionarySize = @as(u14, 1) << MaxCodeSize;
+        /// A string is the string `prefix` and the value `last`. The strings of
+        /// the single values are first.
+        const Dictionary = struct {
+            prefix: [max_codes]u12,
+            last: [max_codes]u8,
+            first: [max_codes]u8,
+            len: [max_codes]u16,
+        };
 
         const Self = @This();
 
-        pub fn init(allocator: std.mem.Allocator, initial_code_size: u8, early_change: u8) !Self {
-            var result: Self = .{
-                .area_allocator = std.heap.ArenaAllocator.init(allocator),
-                .code_size = initial_code_size,
-                .dictionary = .empty,
-                .initial_code_size = initial_code_size,
-                .clear_code = @as(u13, 1) << @intCast(initial_code_size),
-                .end_information_code = (@as(u13, 1) << @intCast(initial_code_size)) + 1,
-                .next_code = (@as(u13, 1) << @intCast(initial_code_size)) + 2,
+        /// `value_size` is the size in bits of a value, up to 11. A larger one
+        /// is `error.InvalidData`.
+        pub fn init(allocator: std.mem.Allocator, value_size: u8, early_change: u1) error{ OutOfMemory, InvalidData }!Self {
+            if (value_size >= max_code_size) return error.InvalidData;
+
+            const dictionary = try allocator.create(Dictionary);
+            const value_count = @as(usize, 1) << @intCast(value_size);
+            for (dictionary.last[0..value_count], dictionary.first[0..value_count], 0..) |*last, *first, value| {
+                last.* = @truncate(value);
+                first.* = @truncate(value);
+            }
+            @memset(dictionary.len[0..value_count], 1);
+
+            return .{
+                .allocator = allocator,
+                .dictionary = dictionary,
+                .code_size = @intCast(value_size + 1),
+                .initial_code_size = @intCast(value_size + 1),
+                .next_code = @intCast(value_count + 2),
                 .early_change = early_change,
             };
-
-            // Reset dictionary and code to its default state
-            try result.resetDictionary();
-
-            return result;
         }
 
         pub fn deinit(self: *Self) void {
-            self.area_allocator.deinit();
+            self.allocator.destroy(self.dictionary);
         }
 
+        /// Decodes until `reader` ends, or until the end code, after which there
+        /// is no more data. A code may start in one reader and end in the next.
         pub fn decode(self: *Self, reader: *std.Io.Reader, writer: *std.Io.Writer) !void {
-            var bit_reader: io.BitReader(endian) = .{
-                .reader = reader,
-            };
+            if (self.is_ended) return;
 
-            var bits_to_read = self.code_size + 1;
-
-            var read_size: u16 = 0;
-            var read_code: u13 = 0;
-
-            if (self.remaining_data) |remaining_data| {
-                const rest_of_data = try bit_reader.readBits(u13, self.remaining_bits, &read_size);
-
-                if (read_size > 0) {
-                    switch (endian) {
-                        .little => {
-                            read_code = remaining_data | (rest_of_data << @as(u4, @intCast(bits_to_read - self.remaining_bits)));
-                        },
-                        .big => {
-                            read_code = (remaining_data << self.remaining_bits) | rest_of_data;
-                        },
-                    }
+            const clear_code = @as(u16, 1) << (self.initial_code_size - 1);
+            while (try self.takeCode(reader)) |code| {
+                if (code == clear_code) {
+                    self.code_size = self.initial_code_size;
+                    self.next_code = clear_code + 2;
+                    self.previous_code = null;
+                    continue;
                 }
-                self.remaining_data = null;
-            } else {
-                read_code = try bit_reader.readBits(u13, bits_to_read, &read_size);
-            }
-
-            const allocator = self.area_allocator.allocator();
-
-            while (read_size > 0) {
-                if (self.dictionary.get(read_code)) |value| {
-                    _ = try writer.write(value);
-
-                    if (self.next_code < MaxDictionarySize) {
-                        if (self.previous_code) |previous_code| {
-                            if (self.dictionary.get(previous_code)) |previous_value| {
-                                var new_value = try allocator.alloc(u8, previous_value.len + 1);
-                                @memcpy(new_value[0..previous_value.len], previous_value);
-                                new_value[previous_value.len] = value[0];
-                                try self.dictionary.put(allocator, self.next_code, new_value);
-
-                                self.next_code += 1;
-
-                                const max_code = @as(u13, 1) << @intCast(self.code_size + 1);
-                                if (self.next_code == (max_code - self.early_change) and (self.code_size + 1) < MaxCodeSize) {
-                                    self.code_size += 1;
-                                    bits_to_read += 1;
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    if (read_code == self.clear_code) {
-                        try self.resetDictionary();
-                        bits_to_read = self.code_size + 1;
-                        self.previous_code = read_code;
-                    } else if (read_code == self.end_information_code) {
-                        return;
-                    } else {
-                        if (self.previous_code) |previous_code| {
-                            if (self.next_code >= MaxDictionarySize) {
-                                return error.InvalidData;
-                            }
-                            if (self.dictionary.get(previous_code)) |previous_value| {
-                                var new_value = try allocator.alloc(u8, previous_value.len + 1);
-                                @memcpy(new_value[0..previous_value.len], previous_value);
-                                new_value[previous_value.len] = previous_value[0];
-                                try self.dictionary.put(allocator, self.next_code, new_value);
-
-                                _ = try writer.write(new_value);
-
-                                self.next_code += 1;
-
-                                const max_code = @as(u13, 1) << @intCast(self.code_size + 1);
-                                if (self.next_code == (max_code - self.early_change) and (self.code_size + 1) < MaxCodeSize) {
-                                    self.code_size += 1;
-                                    bits_to_read += 1;
-                                }
-                            }
-                        }
-                    }
-                }
-
-                self.previous_code = read_code;
-
-                read_code = try bit_reader.readBits(u13, bits_to_read, &read_size);
-                if (read_size != bits_to_read) {
-                    self.remaining_data = read_code;
-                    self.remaining_bits = @intCast(bits_to_read - read_size);
+                if (code == clear_code + 1) {
+                    self.is_ended = true;
                     return;
                 }
+
+                // The next code may come before its string is in the dictionary, which
+                // it then ends with its own first value. No code is further ahead.
+                if (code > self.next_code) return error.InvalidData;
+                const is_known = code < self.next_code;
+                const previous = self.previous_code orelse {
+                    if (!is_known) return error.InvalidData;
+                    try self.writeString(writer, code);
+                    self.previous_code = code;
+                    continue;
+                };
+
+                const new_code = self.next_code;
+                if (new_code < max_codes) {
+                    const dictionary = self.dictionary;
+                    dictionary.prefix[new_code] = previous;
+                    dictionary.last[new_code] = dictionary.first[if (is_known) code else previous];
+                    dictionary.first[new_code] = dictionary.first[previous];
+                    dictionary.len[new_code] = dictionary.len[previous] + 1;
+
+                    self.next_code += 1;
+                    if (self.next_code == (@as(u16, 1) << self.code_size) - self.early_change and self.code_size < max_code_size) {
+                        self.code_size += 1;
+                    }
+                }
+
+                try self.writeString(writer, code);
+                self.previous_code = code;
             }
         }
 
-        fn resetDictionary(self: *Self) !void {
-            self.dictionary.clearAndFree(self.area_allocator.allocator());
-            self.area_allocator.deinit();
+        /// Returns null where `reader` ends before the code does.
+        fn takeCode(self: *Self, reader: *std.Io.Reader) error{ReadFailed}!?u12 {
+            while (self.bit_count < self.code_size) {
+                const byte = reader.takeByte() catch |err| switch (err) {
+                    error.EndOfStream => return null,
+                    error.ReadFailed => |e| return e,
+                };
+                switch (endian) {
+                    .little => self.bits |= @as(u32, byte) << self.bit_count,
+                    .big => self.bits = (self.bits << 8) | byte,
+                }
+                self.bit_count += 8;
+            }
 
-            self.code_size = self.initial_code_size;
-            self.next_code = (@as(u13, 1) << @intCast(self.initial_code_size)) + 2;
+            self.bit_count -= self.code_size;
+            const mask = (@as(u32, 1) << self.code_size) - 1;
+            switch (endian) {
+                .little => {
+                    defer self.bits >>= self.code_size;
+                    return @intCast(self.bits & mask);
+                },
+                .big => return @intCast((self.bits >> self.bit_count) & mask),
+            }
+        }
 
-            self.area_allocator = std.heap.ArenaAllocator.init(self.area_allocator.child_allocator);
-            const allocator = self.area_allocator.allocator();
+        fn writeString(self: *const Self, writer: *std.Io.Writer, code: u12) std.Io.Writer.Error!void {
+            const len = self.dictionary.len[code];
+            const free = writer.unusedCapacitySlice();
+            if (free.len >= len) {
+                self.copyString(free[0..len], code);
+                writer.advance(len);
+            } else {
+                var buffer: [max_codes]u8 = undefined;
+                self.copyString(buffer[0..len], code);
+                try writer.writeAll(buffer[0..len]);
+            }
+        }
 
-            const roots_size = @as(usize, 1) << @intCast(self.code_size);
-
-            var index: u13 = 0;
-
-            while (index < roots_size) : (index += 1) {
-                var data = try allocator.alloc(u8, 1);
-                data[0] = @as(u8, @truncate(index));
-
-                try self.dictionary.put(allocator, index, data);
+        fn copyString(self: *const Self, string: []u8, code: u12) void {
+            var prefix = code;
+            var i = string.len;
+            while (i > 0) {
+                i -= 1;
+                string[i] = self.dictionary.last[prefix];
+                prefix = self.dictionary.prefix[prefix];
             }
         }
     };

@@ -53,3 +53,31 @@ pub fn testReadFile(io: std.Io, file_path: []const u8, buffer: []u8) ![]u8 {
     return std.Io.Dir.cwd().readFile(io, file_path, buffer) catch |err|
         if (err == error.FileNotFound) return error.SkipZigTest else return err;
 }
+
+/// Reads `whole` with each of its bytes changed in turn, and cut off at every
+/// fourth of them. A reader may refuse what it gets, and may not crash or leak.
+/// `mend`, if any, makes the checksums of the changed bytes right again.
+pub fn readDamaged(whole: []const u8, mend: ?*const fn (bytes: []u8) void) !void {
+    const gpa = std.testing.allocator;
+    const damaged = try gpa.alloc(u8, whole.len);
+    defer gpa.free(damaged);
+    for (0..whole.len) |i| {
+        const original = whole[i];
+        const values = [_]u8{ 0, 0x7F, 0xFF, original ^ 0x80, original +% 1 };
+        @memcpy(damaged, whole);
+        damaged[i] = values[i % values.len];
+        if (mend) |mendFn| mendFn(damaged);
+        readFixture(gpa, damaged) catch {};
+        if (i % 4 == 0) readFixture(gpa, whole[0..i]) catch {};
+    }
+}
+
+/// Reads `bytes` with each allocation failing in turn. Nothing may leak.
+pub fn readWithoutMemory(bytes: []const u8) !void {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, readFixture, .{bytes});
+}
+
+fn readFixture(gpa: std.mem.Allocator, bytes: []const u8) !void {
+    var image = try zigimg.Image.fromMemory(gpa, bytes);
+    image.deinit(gpa);
+}

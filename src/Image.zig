@@ -84,6 +84,21 @@ pub const ConvertError = Error ||
 
 pub const AnimationLoopInfinite = -1;
 
+/// The most bytes that the pixels of a file may take, all of its frames
+/// together. A file of a few bytes can announce any size.
+pub const max_pixel_bytes = 1 << 30;
+
+/// Returns how many pixels a picture of `width` by `height` has. It is
+/// `error.InvalidData` where it has none, or where `frame_count` such pictures
+/// in `format` take more than `max_pixel_bytes`.
+pub fn countPixels(width: usize, height: usize, format: PixelFormat, frame_count: usize) error{InvalidData}!usize {
+    const count = std.math.mul(usize, width, height) catch return error.InvalidData;
+    const frame_size = std.math.mul(usize, count, format.pixelStride()) catch return error.InvalidData;
+    const size = std.math.mul(usize, frame_size, frame_count) catch return error.InvalidData;
+    if (count == 0 or size > max_pixel_bytes) return error.InvalidData;
+    return count;
+}
+
 pub const AnimationFrame = struct {
     pixels: color.PixelStorage,
     duration: f32,

@@ -137,24 +137,13 @@ pub const GIF = struct {
     pub const SubImage = struct {
         local_color_table: utils.FixedStorage(color.Rgb24, 256) = .{},
         image_descriptor: ImageDescriptor = .{},
+        /// Shorter than the image where the file holds too little data
         pixels: []u8 = &.{},
-
-        pub fn deinit(self: SubImage, allocator: std.mem.Allocator) void {
-            allocator.free(self.pixels);
-        }
     };
 
     pub const FrameData = struct {
         graphics_control: ?GraphicControlExtension = null,
         sub_images: std.ArrayList(*SubImage) = .empty,
-
-        pub fn deinit(self: *FrameData, allocator: std.mem.Allocator) void {
-            for (self.sub_images.items) |sub_image| {
-                sub_image.deinit(allocator);
-            }
-
-            self.sub_images.deinit(allocator);
-        }
 
         pub fn allocNewSubImage(self: *FrameData, allocator: std.mem.Allocator) !*SubImage {
             const new_sub_image = try allocator.create(SubImage);
@@ -170,6 +159,8 @@ pub const GIF = struct {
         reader: *std.Io.Reader = undefined,
         current_frame_data: ?*FrameData = null,
         has_animation_application_extension: bool = false,
+        /// The pixels of all sub images so far
+        pixel_count: usize = 0,
     };
 
     pub const EncoderOptions = struct {
@@ -338,7 +329,8 @@ pub const GIF = struct {
         for (self.application_infos.items) |application_info| {
             for (ANIMATION_APPLICATION_EXTENSIONS) |anim_extension| {
                 if (std.mem.eql(u8, application_info.application_identifier[0..], anim_extension.identifier) and std.mem.eql(u8, application_info.authentification_code[0..], anim_extension.code)) {
-                    const loop_count = std.mem.readPackedInt(u16, application_info.data[1..], 0, .little);
+                    if (application_info.data.len < 3) continue;
+                    const loop_count = std.mem.readInt(u16, application_info.data[1..3], .little);
                     if (loop_count == 0) {
                         return Image.AnimationLoopInfinite;
                     }
@@ -376,9 +368,9 @@ pub const GIF = struct {
 
         const global_color_table_size = @as(usize, 1) << (@as(COLOR_TABLE_SHIFT_TYPE, @intCast(self.header.flags.global_color_table_size)) + 1);
 
-        self.global_color_table.resize(global_color_table_size);
-
         if (self.header.flags.use_global_color_table) {
+            self.global_color_table.resize(global_color_table_size);
+
             var index: usize = 0;
 
             while (index < global_color_table_size) : (index += 1) {
@@ -407,10 +399,7 @@ pub const GIF = struct {
                 },
                 .extension => {
                     extension_kind_opt = context.reader.takeEnum(ExtensionKind, .little) catch blk: {
-                        var dummy_byte = try context.reader.takeByte();
-                        while (dummy_byte != EXTENSION_BLOCK_TERMINATOR) {
-                            dummy_byte = try context.reader.takeByte();
-                        }
+                        try skipSubBlocks(context.reader);
                         break :blk null;
                     };
 
@@ -459,7 +448,7 @@ pub const GIF = struct {
                     var graphics_control: GraphicControlExtension = undefined;
 
                     // Eat block size
-                    context.reader.toss(1);
+                    try context.reader.discardAll(1);
 
                     graphics_control.flags = try context.reader.takeStruct(GraphicControlExtensionFlags, .little);
                     graphics_control.delay_time = try context.reader.takeInt(u16, .little);
@@ -468,13 +457,13 @@ pub const GIF = struct {
                         graphics_control.transparent_color_index = try context.reader.takeByte();
                     } else {
                         // Eat transparent index byte
-                        context.reader.toss(1);
+                        try context.reader.discardAll(1);
 
                         graphics_control.transparent_color_index = 0;
                     }
 
                     // Eat block terminator
-                    context.reader.toss(1);
+                    try context.reader.discardAll(1);
 
                     break :blk graphics_control;
                 };
@@ -529,11 +518,7 @@ pub const GIF = struct {
                 switch (extension_kind) {
                     .plain_text => {
                         // Skip plain text extension, it is not worth it to support it
-                        const block_size = try context.reader.takeByte();
-                        try context.reader.discardAll(block_size);
-
-                        const sub_data_size = try context.reader.takeByte();
-                        try context.reader.discardAll(sub_data_size + 1);
+                        try skipSubBlocks(context.reader);
                     },
                     else => {
                         return Image.ReadError.InvalidData;
@@ -581,7 +566,7 @@ pub const GIF = struct {
                     var application_info: ApplicationExtension = undefined;
 
                     // Eat block size
-                    context.reader.toss(1);
+                    try context.reader.discardAll(1);
 
                     _ = try context.reader.readSliceAll(application_info.application_identifier[0..]);
                     _ = try context.reader.readSliceAll(application_info.authentification_code[0..]);
@@ -626,6 +611,14 @@ pub const GIF = struct {
         }
     }
 
+    fn skipSubBlocks(reader: *std.Io.Reader) Image.ReadError!void {
+        while (true) {
+            const size = try reader.takeByte();
+            if (size == EXTENSION_BLOCK_TERMINATOR) return;
+            try reader.discardAll(size);
+        }
+    }
+
     // <Table-Based Image> ::= Image Descriptor [Local Color Table] Image Data
     fn readImageDescriptorAndData(self: *GIF, context: *ReaderContext) Image.ReadError!void {
         const gif_arena_allocator = self.arena_allocator.allocator();
@@ -651,8 +644,14 @@ pub const GIF = struct {
                 }
             }
 
-            sub_image.pixels = try gif_arena_allocator.alloc(u8, @as(usize, sub_image.image_descriptor.height) * @as(usize, sub_image.image_descriptor.width));
-            var pixels_buffer_writer = std.Io.Writer.fixed(sub_image.pixels);
+            const pixel_count = @as(usize, sub_image.image_descriptor.height) * @as(usize, sub_image.image_descriptor.width);
+            context.pixel_count += pixel_count;
+            if (context.pixel_count > Image.max_pixel_bytes) {
+                return Image.ReadError.InvalidData;
+            }
+
+            const pixels = try gif_arena_allocator.alloc(u8, pixel_count);
+            var pixels_buffer_writer = std.Io.Writer.fixed(pixels);
 
             const lzw_minimum_code_size = try context.reader.takeByte();
 
@@ -660,12 +659,7 @@ pub const GIF = struct {
                 return Image.ReadError.InvalidData;
             }
 
-            var temp_arena = std.heap.ArenaAllocator.init(self.arena_allocator.child_allocator);
-            defer temp_arena.deinit();
-
-            const temp_allocator = temp_arena.allocator();
-
-            var lzw_decoder = try lzw.Decoder(.little).init(temp_allocator, lzw_minimum_code_size, 0);
+            var lzw_decoder = try lzw.Decoder(.little).init(self.arena_allocator.child_allocator, lzw_minimum_code_size, 0);
             defer lzw_decoder.deinit();
 
             var data_block_size = try context.reader.takeByte();
@@ -686,6 +680,8 @@ pub const GIF = struct {
 
                 data_block_size = try context.reader.takeByte();
             }
+
+            sub_image.pixels = pixels[0..pixels_buffer_writer.end];
         }
     }
 
@@ -695,9 +691,19 @@ pub const GIF = struct {
         const frame_list_allocator = self.arena_allocator.child_allocator;
 
         var frame_list = Image.Animation.FrameList.empty;
+        errdefer {
+            for (frame_list.items) |frame| frame.deinit(frame_list_allocator);
+            frame_list.deinit(frame_list_allocator);
+        }
+
+        const frame_size = @as(u64, self.header.width) * self.header.height * final_pixel_format.pixelStride();
+        if (frame_size * @max(self.frames.items.len, 1) > Image.max_pixel_bytes) {
+            return Image.ReadError.InvalidData;
+        }
 
         if (self.frames.items.len == 0) {
             var current_animation_frame = try self.createNewAnimationFrame(frame_list_allocator, final_pixel_format);
+            errdefer current_animation_frame.deinit(frame_list_allocator);
             fillPalette(&current_animation_frame, self.global_color_table.data, null);
             fillWithBackgroundColor(&current_animation_frame, self.global_color_table.data, self.header.background_color_index);
             try frame_list.append(frame_list_allocator, current_animation_frame);
@@ -733,6 +739,7 @@ pub const GIF = struct {
 
         for (self.frames.items) |frame| {
             var current_animation_frame = try self.createNewAnimationFrame(frame_list_allocator, final_pixel_format);
+            errdefer current_animation_frame.deinit(frame_list_allocator);
 
             var transparency_index_opt: ?u8 = null;
 
@@ -835,10 +842,8 @@ pub const GIF = struct {
 
     fn fillWithIndex(current_frame: *Image.AnimationFrame, index: u8) void {
         switch (current_frame.pixels) {
-            .indexed1 => |pixels| @memset(pixels.indices, @intCast(index)),
-            .indexed2 => |pixels| @memset(pixels.indices, @intCast(index)),
-            .indexed4 => |pixels| @memset(pixels.indices, @intCast(index)),
-            .indexed8 => |pixels| @memset(pixels.indices, index),
+            // An index past what the format holds is in no color table either
+            inline .indexed1, .indexed2, .indexed4, .indexed8 => |pixels| @memset(pixels.indices, std.math.cast(@TypeOf(pixels.indices[0]), index) orelse 0),
             else => std.debug.panic("Pixel format {s} not supported", .{@tagName(current_frame.pixels)}),
         }
     }
@@ -878,10 +883,7 @@ pub const GIF = struct {
         }
 
         switch (current_frame.pixels) {
-            .indexed1 => |pixels| @memset(pixels.indices, @intCast(background_color_index)),
-            .indexed2 => |pixels| @memset(pixels.indices, @intCast(background_color_index)),
-            .indexed4 => |pixels| @memset(pixels.indices, @intCast(background_color_index)),
-            .indexed8 => |pixels| @memset(pixels.indices, background_color_index),
+            inline .indexed1, .indexed2, .indexed4, .indexed8 => |pixels| @memset(pixels.indices, @intCast(background_color_index)),
             .rgb24 => |pixels| @memset(pixels, effective_color_table[background_color_index]),
             .rgba32 => |pixels| @memset(pixels, color.Rgba32.from.u32Rgba(effective_color_table[background_color_index].to.u32Rgb())),
             else => std.debug.panic("Pixel format {s} not supported", .{@tagName(current_frame.pixels)}),
@@ -901,213 +903,88 @@ pub const GIF = struct {
     }
 
     fn replaceWithBackground(self: *const GIF, sub_image: *const SubImage, canvas: *Image.AnimationFrame, effective_color_table: []const color.Rgb24, transparency_index_opt: ?u8) void {
-        const background_color_index = if (transparency_index_opt != null) transparency_index_opt.? else self.header.background_color_index;
+        const background_color_index = transparency_index_opt orelse self.header.background_color_index;
 
-        for (0..sub_image.image_descriptor.height) |source_y| {
-            const target_y = source_y + sub_image.image_descriptor.top_position;
+        for (0..sub_image.image_descriptor.height) |y| {
+            const span = self.canvasSpan(sub_image, y) orelse return;
 
-            const source_stride = source_y * sub_image.image_descriptor.width;
-            const target_stride = target_y * self.header.width;
-
-            for (0..sub_image.image_descriptor.width) |source_x| {
-                const target_x = source_x + sub_image.image_descriptor.left_position;
-
-                const source_index = source_stride + source_x;
-                const target_index = target_stride + target_x;
-
-                if (source_index >= sub_image.pixels.len) {
-                    continue;
-                }
-
-                switch (canvas.pixels) {
-                    .indexed1 => |pixels| {
-                        if (target_index >= pixels.indices.len) {
-                            return;
-                        }
-
-                        pixels.indices[target_index] = @intCast(background_color_index);
-                    },
-                    .indexed2 => |pixels| {
-                        if (target_index >= pixels.indices.len) {
-                            return;
-                        }
-
-                        pixels.indices[target_index] = @intCast(background_color_index);
-                    },
-                    .indexed4 => |pixels| {
-                        if (target_index >= pixels.indices.len) {
-                            return;
-                        }
-
-                        pixels.indices[target_index] = @intCast(background_color_index);
-                    },
-                    .indexed8 => |pixels| {
-                        if (target_index >= pixels.indices.len) {
-                            return;
-                        }
-
-                        pixels.indices[target_index] = background_color_index;
-                    },
-                    .rgb24 => |pixels| {
-                        if (target_index >= pixels.len) {
-                            return;
-                        }
-
-                        if (background_color_index < effective_color_table.len) {
-                            pixels[target_index] = effective_color_table[background_color_index];
-                        }
-                    },
-                    .rgba32 => |pixels| {
-                        if (target_index >= pixels.len) {
-                            return;
-                        }
-
-                        pixels[target_index] = color.Rgba32.from.u32Rgba(0);
-                    },
-                    else => {
-                        std.debug.panic("Pixel format {s} not supported", .{@tagName(canvas.pixels)});
-                    },
-                }
+            switch (canvas.pixels) {
+                inline .indexed1, .indexed2, .indexed4, .indexed8 => |pixels| {
+                    @memset(pixels.indices[span.start..][0..span.len], std.math.cast(@TypeOf(pixels.indices[0]), background_color_index) orelse 0);
+                },
+                .rgb24 => |pixels| {
+                    if (background_color_index < effective_color_table.len) {
+                        @memset(pixels[span.start..][0..span.len], effective_color_table[background_color_index]);
+                    }
+                },
+                .rgba32 => |pixels| @memset(pixels[span.start..][0..span.len], color.Rgba32.from.u32Rgba(0)),
+                else => std.debug.panic("Pixel format {s} not supported", .{@tagName(canvas.pixels)}),
             }
         }
     }
 
-    fn renderSubImage(self: *const GIF, sub_image: *const SubImage, current_frame: *Image.AnimationFrame, effective_color_table: []const color.Rgb24, transparency_index_opt: ?u8) void {
+    /// Returns where on the canvas the row `y` of `sub_image` shows, or null
+    /// where none of it does, and none of the rows after it.
+    fn canvasSpan(self: *const GIF, sub_image: *const SubImage, y: usize) ?struct { start: usize, len: usize } {
+        const descriptor = sub_image.image_descriptor;
+        const left: usize = descriptor.left_position;
+        const canvas_y = y + descriptor.top_position;
+        if (left >= self.header.width or canvas_y >= self.header.height) return null;
+        return .{
+            .start = canvas_y * self.header.width + left,
+            .len = @min(descriptor.width, self.header.width - left),
+        };
+    }
+
+    fn renderSubImage(self: *const GIF, sub_image: *const SubImage, canvas: *Image.AnimationFrame, effective_color_table: []const color.Rgb24, transparency_index_opt: ?u8) void {
+        const height: usize = sub_image.image_descriptor.height;
+
         if (sub_image.image_descriptor.flags.is_interlaced) {
             var source_y: usize = 0;
 
             for (INTERLACE_PASSES) |pass| {
-                var target_y = pass.start + sub_image.image_descriptor.top_position;
-
-                while (target_y < self.header.height) {
-                    const source_stride = source_y * sub_image.image_descriptor.width;
-                    const target_stride = target_y * self.header.width;
-
-                    for (0..sub_image.image_descriptor.width) |source_x| {
-                        const target_x = source_x + sub_image.image_descriptor.left_position;
-
-                        const source_index = source_stride + source_x;
-                        const target_index = target_stride + target_x;
-
-                        plotPixel(sub_image, current_frame, effective_color_table, transparency_index_opt, source_index, target_index);
-                    }
-
-                    target_y += pass.step;
+                var y = pass.start;
+                while (y < height) : (y += pass.step) {
+                    self.renderRow(sub_image, canvas, effective_color_table, transparency_index_opt, source_y, y);
                     source_y += 1;
                 }
             }
         } else {
-            for (0..sub_image.image_descriptor.height) |source_y| {
-                const target_y = source_y + sub_image.image_descriptor.top_position;
-
-                const source_stride = source_y * sub_image.image_descriptor.width;
-                const target_stride = target_y * self.header.width;
-
-                for (0..sub_image.image_descriptor.width) |source_x| {
-                    const target_x = source_x + sub_image.image_descriptor.left_position;
-
-                    const source_index = source_stride + source_x;
-                    const target_index = target_stride + target_x;
-
-                    plotPixel(sub_image, current_frame, effective_color_table, transparency_index_opt, source_index, target_index);
-                }
+            for (0..height) |y| {
+                self.renderRow(sub_image, canvas, effective_color_table, transparency_index_opt, y, y);
             }
         }
     }
 
-    fn plotPixel(sub_image: *const SubImage, current_frame: *Image.AnimationFrame, effective_color_table: []const color.Rgb24, transparency_index_opt: ?u8, source_index: usize, target_index: usize) void {
-        if (source_index >= sub_image.pixels.len) {
-            return;
-        }
+    /// Draws the row `source_y` of the pixels of `sub_image` as its row `y`. A
+    /// pixel that the color table has no color for is transparent.
+    fn renderRow(self: *const GIF, sub_image: *const SubImage, canvas: *Image.AnimationFrame, effective_color_table: []const color.Rgb24, transparency_index_opt: ?u8, source_y: usize, y: usize) void {
+        const span = self.canvasSpan(sub_image, y) orelse return;
+        const source_start = source_y * sub_image.image_descriptor.width;
+        if (source_start >= sub_image.pixels.len) return;
+        const source_left = sub_image.pixels[source_start..];
+        const source = source_left[0..@min(span.len, source_left.len)];
 
-        switch (current_frame.pixels) {
-            .indexed1 => |pixels| {
-                if (target_index >= pixels.indices.len) {
-                    return;
+        switch (canvas.pixels) {
+            inline .indexed1, .indexed2, .indexed4, .indexed8 => |pixels| {
+                for (pixels.indices[span.start..][0..source.len], source) |*target, index| {
+                    if (index == transparency_index_opt or index >= effective_color_table.len) continue;
+                    target.* = @intCast(index);
                 }
-
-                if (transparency_index_opt) |transparency_index| {
-                    if (sub_image.pixels[source_index] == transparency_index) {
-                        return;
-                    }
-                }
-
-                pixels.indices[target_index] = @truncate(sub_image.pixels[source_index]);
-            },
-            .indexed2 => |pixels| {
-                if (target_index >= pixels.indices.len) {
-                    return;
-                }
-
-                if (transparency_index_opt) |transparency_index| {
-                    if (sub_image.pixels[source_index] == transparency_index) {
-                        return;
-                    }
-                }
-
-                pixels.indices[target_index] = @truncate(sub_image.pixels[source_index]);
-            },
-            .indexed4 => |pixels| {
-                if (target_index >= pixels.indices.len) {
-                    return;
-                }
-
-                if (transparency_index_opt) |transparency_index| {
-                    if (sub_image.pixels[source_index] == transparency_index) {
-                        return;
-                    }
-                }
-
-                pixels.indices[target_index] = @truncate(sub_image.pixels[source_index]);
-            },
-            .indexed8 => |pixels| {
-                if (target_index >= pixels.indices.len) {
-                    return;
-                }
-
-                if (transparency_index_opt) |transparency_index| {
-                    if (sub_image.pixels[source_index] == transparency_index) {
-                        return;
-                    }
-                }
-
-                pixels.indices[target_index] = @intCast(sub_image.pixels[source_index]);
             },
             .rgb24 => |pixels| {
-                if (target_index >= pixels.len) {
-                    return;
-                }
-
-                if (transparency_index_opt) |transparency_index| {
-                    if (sub_image.pixels[source_index] == transparency_index) {
-                        return;
-                    }
-                }
-
-                const pixel_index = sub_image.pixels[source_index];
-                if (pixel_index < effective_color_table.len) {
-                    pixels[target_index] = effective_color_table[pixel_index];
+                for (pixels[span.start..][0..source.len], source) |*target, index| {
+                    if (index == transparency_index_opt or index >= effective_color_table.len) continue;
+                    target.* = effective_color_table[index];
                 }
             },
             .rgba32 => |pixels| {
-                if (target_index >= pixels.len) {
-                    return;
-                }
-
-                if (transparency_index_opt) |transparency_index| {
-                    if (sub_image.pixels[source_index] == transparency_index) {
-                        return;
-                    }
-                }
-
-                const pixel_index = sub_image.pixels[source_index];
-                if (pixel_index < effective_color_table.len) {
-                    pixels[target_index] = color.Rgba32.from.u32Rgba(effective_color_table[pixel_index].to.u32Rgba());
+                for (pixels[span.start..][0..source.len], source) |*target, index| {
+                    if (index == transparency_index_opt or index >= effective_color_table.len) continue;
+                    target.* = color.Rgba32.from.u32Rgba(effective_color_table[index].to.u32Rgba());
                 }
             },
-            else => {
-                std.debug.panic("Pixel format {s} not supported", .{@tagName(current_frame.pixels)});
-            },
+            else => std.debug.panic("Pixel format {s} not supported", .{@tagName(canvas.pixels)}),
         }
     }
 
