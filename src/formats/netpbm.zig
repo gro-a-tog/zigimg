@@ -67,6 +67,9 @@ fn parseHeader(reader: *std.Io.Reader) Image.ReadError!Header {
     header.height = try parseNumber(reader, read_buffer[0..]);
     if (header.format != .bitmap) {
         header.max_value = try parseNumber(reader, read_buffer[0..]);
+        if (header.max_value == 0 or header.max_value > std.math.maxInt(u16)) {
+            return Image.ReadError.InvalidData;
+        }
     }
 
     return header;
@@ -110,7 +113,11 @@ fn readNextByte(reader: *std.Io.Reader) Image.ReadError!u8 {
 fn parseNumber(reader: *std.Io.Reader, buffer: []u8) Image.ReadError!usize {
     var input_length: usize = 0;
     while (true) {
-        const b = try readNextByte(reader);
+        const b = readNextByte(reader) catch |err| switch (err) {
+            // The last number of a file may end with it
+            error.EndOfStream => if (input_length > 0) ' ' else return err,
+            else => return err,
+        };
         if (isWhitespace(b)) {
             if (input_length > 0) {
                 return std.fmt.parseInt(usize, buffer[0..input_length], 10) catch return Image.ReadError.InvalidData;
@@ -119,7 +126,7 @@ fn parseNumber(reader: *std.Io.Reader, buffer: []u8) Image.ReadError!usize {
             }
         } else {
             if (input_length >= buffer.len)
-                return error.OutOfMemory;
+                return Image.ReadError.InvalidData;
             buffer[input_length] = b;
             input_length += 1;
         }
@@ -158,72 +165,42 @@ fn loadAsciiBitmap(header: Header, data: []color.Grayscale1, reader: *std.Io.Rea
     }
 }
 
-fn readLinearizedValue(reader: *std.Io.Reader, max_value: usize) Image.ReadError!u8 {
-    return if (max_value > 255)
-        @truncate(255 * @as(usize, try reader.takeInt(u16, .big)) / max_value)
+/// Maps `value` from 0 to `max_value` to the whole range of `T`.
+fn scaleValue(comptime T: type, value: usize, max_value: usize) T {
+    return @intCast((std.math.maxInt(T) * @min(value, max_value) + max_value / 2) / max_value);
+}
+
+/// Reads one sample. An ASCII one is a number between whitespace, and a binary
+/// one takes one byte, or two where `header.max_value` does not fit in one.
+fn readValue(comptime T: type, header: Header, reader: *std.Io.Reader) Image.ReadError!T {
+    var read_buffer: [16]u8 = undefined;
+    const value: usize = if (!header.binary)
+        try parseNumber(reader, &read_buffer)
+    else if (header.max_value > 255)
+        try reader.takeInt(u16, .big)
     else
-        @truncate(255 * @as(usize, try reader.takeByte()) / max_value);
+        try reader.takeByte();
+    return if (header.max_value == std.math.maxInt(T)) @intCast(@min(value, header.max_value)) else scaleValue(T, value, header.max_value);
 }
 
-fn loadBinaryGraymap(header: Header, pixels: *color.PixelStorage, reader: *std.Io.Reader) Image.ReadError!void {
-    var data_index: usize = 0;
-    const data_end = header.width * header.height;
-    if (header.max_value <= 255) {
-        while (data_index < data_end) : (data_index += 1) {
-            pixels.grayscale8[data_index] = color.Grayscale8{ .value = try readLinearizedValue(reader, header.max_value) };
-        }
-    } else {
-        while (data_index < data_end) : (data_index += 1) {
-            pixels.grayscale16[data_index] = color.Grayscale16{ .value = try reader.takeInt(u16, .big) };
-        }
+fn loadGraymap(header: Header, pixels: *color.PixelStorage, reader: *std.Io.Reader) Image.ReadError!void {
+    switch (pixels.*) {
+        .grayscale8 => |data| for (data) |*pixel| {
+            pixel.* = .{ .value = try readValue(u8, header, reader) };
+        },
+        .grayscale16 => |data| for (data) |*pixel| {
+            pixel.* = .{ .value = try readValue(u16, header, reader) };
+        },
+        else => unreachable,
     }
 }
 
-fn loadAsciiGraymap(header: Header, pixels: *color.PixelStorage, reader: *std.Io.Reader) Image.ReadError!void {
-    var read_buffer: [16]u8 = undefined;
-
-    var data_index: usize = 0;
-    const data_end = header.width * header.height;
-
-    if (header.max_value <= 255) {
-        while (data_index < data_end) : (data_index += 1) {
-            pixels.grayscale8[data_index] = color.Grayscale8{ .value = @truncate(try parseNumber(reader, read_buffer[0..])) };
-        }
-    } else {
-        while (data_index < data_end) : (data_index += 1) {
-            pixels.grayscale16[data_index] = color.Grayscale16{ .value = @truncate(try parseNumber(reader, read_buffer[0..])) };
-        }
-    }
-}
-
-fn loadBinaryRgbmap(header: Header, data: []color.Rgb24, reader: *std.Io.Reader) Image.ReadError!void {
-    var data_index: usize = 0;
-    const data_end = header.width * header.height;
-
-    while (data_index < data_end) : (data_index += 1) {
-        data[data_index] = color.Rgb24{
-            .r = try readLinearizedValue(reader, header.max_value),
-            .g = try readLinearizedValue(reader, header.max_value),
-            .b = try readLinearizedValue(reader, header.max_value),
-        };
-    }
-}
-
-fn loadAsciiRgbmap(header: Header, data: []color.Rgb24, reader: *std.Io.Reader) Image.ReadError!void {
-    var read_buffer: [16]u8 = undefined;
-
-    var data_index: usize = 0;
-    const data_end = header.width * header.height;
-
-    while (data_index < data_end) : (data_index += 1) {
-        const r = try parseNumber(reader, read_buffer[0..]);
-        const g = try parseNumber(reader, read_buffer[0..]);
-        const b = try parseNumber(reader, read_buffer[0..]);
-
-        data[data_index] = color.Rgb24{
-            .r = @truncate(255 * r / header.max_value),
-            .g = @truncate(255 * g / header.max_value),
-            .b = @truncate(255 * b / header.max_value),
+fn loadRgbmap(header: Header, data: []color.Rgb24, reader: *std.Io.Reader) Image.ReadError!void {
+    for (data) |*pixel| {
+        pixel.* = .{
+            .r = try readValue(u8, header, reader),
+            .g = try readValue(u8, header, reader),
+            .b = try readValue(u8, header, reader),
         };
     }
 }
@@ -327,7 +304,8 @@ fn Netpbm(comptime header_numbers: []const u8, comptime supported_format: Format
 
             const pixel_format = try self.pixelFormat();
 
-            var pixels = try color.PixelStorage.init(allocator, pixel_format, self.header.width * self.header.height);
+            const pixel_count = try Image.countPixels(self.header.width, self.header.height, pixel_format, 1);
+            var pixels = try color.PixelStorage.init(allocator, pixel_format, pixel_count);
             errdefer pixels.deinit(allocator);
 
             switch (self.header.format) {
@@ -338,20 +316,8 @@ fn Netpbm(comptime header_numbers: []const u8, comptime supported_format: Format
                         try loadAsciiBitmap(self.header, pixels.grayscale1, reader);
                     }
                 },
-                .grayscale => {
-                    if (self.header.binary) {
-                        try loadBinaryGraymap(self.header, &pixels, reader);
-                    } else {
-                        try loadAsciiGraymap(self.header, &pixels, reader);
-                    }
-                },
-                .rgb => {
-                    if (self.header.binary) {
-                        try loadBinaryRgbmap(self.header, pixels.rgb24, reader);
-                    } else {
-                        try loadAsciiRgbmap(self.header, pixels.rgb24, reader);
-                    }
-                },
+                .grayscale => try loadGraymap(self.header, &pixels, reader),
+                .rgb => try loadRgbmap(self.header, pixels.rgb24, reader),
             }
 
             return pixels;

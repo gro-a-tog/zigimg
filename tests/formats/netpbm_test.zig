@@ -612,3 +612,12 @@ test "Trying to write a grayscale or true color Netbpm with a 1-bit grayscale pi
         try std.testing.expectError(zigimg.Image.WriteError.Unsupported, write_error);
     }
 }
+
+test "PNM: small pictures read whole, damaged and without memory" {
+    try helpers.expectSmall(&.{
+        .{ "bilevel.pbm", "bilevel" },
+        .{ "gray_text.pgm", "gray" },
+        .{ "scaled.pgm", "scaled" },
+        .{ "rgb.ppm", "rgb" },
+    });
+}
