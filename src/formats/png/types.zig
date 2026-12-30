@@ -209,7 +209,12 @@ pub const HeaderData = extern struct {
     }
 
     pub fn lineBytes(self: *const Self) u32 {
-        return (self.pixelBits() * self.width + 7) / 8;
+        return self.passLineBytes(self.width);
+    }
+
+    /// Returns the size of a row of `pass_width` pixels, which must fit
+    pub fn passLineBytes(self: *const Self, pass_width: u32) u32 {
+        return @intCast((@as(u64, self.pixelBits()) * pass_width + 7) / 8);
     }
 
     pub fn getPixelFormat(self: *const Self) PixelFormat {

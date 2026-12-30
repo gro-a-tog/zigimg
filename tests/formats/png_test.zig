@@ -1096,3 +1096,70 @@ test "png: an interlaced picture taller than 255 rows decodes as its plain copy 
     try helpers.expectEq(interlaced.height, 300);
     try std.testing.expectEqualSlices(u8, plain.rawBytes(), interlaced.rawBytes());
 }
+
+/// Gives each chunk the checksum of what it holds now.
+fn mendChecksums(bytes: []u8) void {
+    var i: usize = png.magic_header.len;
+    while (i + 12 <= bytes.len) {
+        const len = std.mem.readInt(u32, bytes[i..][0..4], .big);
+        if (len > bytes.len - i - 12) return;
+        const checksum = std.hash.Crc32.hash(bytes[i + 4 ..][0 .. len + 4]);
+        std.mem.writeInt(u32, bytes[i + 8 + len ..][0..4], checksum, .big);
+        i += len + 12;
+    }
+}
+
+test "Refuse a damaged PNG" {
+    try helpers.readDamaged(@embedFile("../fixtures/png/animation_16x12.png"), mendChecksums);
+    try helpers.readDamaged(&palette_png, mendChecksums);
+}
+
+test "Free what was read of a PNG when an allocation fails" {
+    try helpers.readWithoutMemory(@embedFile("../fixtures/png/animation_16x12.png"));
+    try helpers.readWithoutMemory(&palette_png);
+}
+
+/// Four by one pixels of two bits, 0 to 3, and the two colors red and green, of
+/// which a tRNS chunk makes the first half transparent.
+const palette_png = blk: {
+    @setEvalBranchQuota(10_000);
+    var bytes = (png.magic_header ++
+        "\x00\x00\x00\x0dIHDR\x00\x00\x00\x04\x00\x00\x00\x01\x02\x03\x00\x00\x00----" ++
+        "\x00\x00\x00\x06PLTE\xff\x00\x00\x00\xff\x00----" ++
+        "\x00\x00\x00\x01tRNS\x80----" ++
+        "\x00\x00\x00\x0dIDAT\x78\x01\x01\x02\x00\xfd\xff\x00\x1b\x00\x1d\x00\x1c----" ++
+        "\x00\x00\x00\x00IEND----").*;
+    mendChecksums(&bytes);
+    break :blk bytes;
+};
+
+test "a PNG shows a pixel past the end of its palette in black" {
+    const gpa = std.testing.allocator;
+    var image = try zigimg.Image.fromMemory(gpa, &palette_png);
+    defer image.deinit(gpa);
+    try image.convert(gpa, .rgba32);
+    const Rgba32 = zigimg.color.Rgba32;
+    try std.testing.expectEqualSlices(Rgba32, &.{
+        .{ .r = 255, .g = 0, .b = 0, .a = 128 },
+        .{ .r = 0, .g = 255, .b = 0, .a = 255 },
+        .{ .r = 0, .g = 0, .b = 0, .a = 255 },
+        .{ .r = 0, .g = 0, .b = 0, .a = 255 },
+    }, image.pixels.rgba32);
+}
+
+test "Refuse a PNG of more memory than its limit" {
+    // The first has 2^32 pixels, which is 0 in 32 bits
+    for ([_][2]u32{ .{ 65536, 65536 }, .{ 65535, 65535 }, .{ 0x7fffffff, 1 } }) |size| {
+        var bytes = palette_png;
+        std.mem.writeInt(u32, bytes[16..20], size[0], .big);
+        std.mem.writeInt(u32, bytes[20..24], size[1], .big);
+        mendChecksums(&bytes);
+        try std.testing.expectError(error.InvalidData, zigimg.Image.fromMemory(std.testing.allocator, &bytes));
+    }
+}
+
+test "Refuse a PNG whose chunk ends past the 32 bits of its length" {
+    var bytes = palette_png;
+    @memcpy(bytes[33..41], "\xff\xff\xff\xffrare");
+    try std.testing.expectError(error.Unseekable, zigimg.Image.fromMemory(std.testing.allocator, &bytes));
+}

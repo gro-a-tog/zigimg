@@ -35,7 +35,7 @@ fn callChunkProcessors(processors: []ReaderProcessor, chunk_process_data: *Chunk
 
     // If noone loaded this chunk we need to skip over it
     if (!processed) {
-        try chunk_process_data.read_stream.seekBy(@intCast(chunk_process_data.chunk_length + 4));
+        try chunk_process_data.read_stream.seekBy(@as(i64, chunk_process_data.chunk_length) + @sizeOf(u32));
     }
 }
 
@@ -303,7 +303,8 @@ fn loadData(
 
     var palette: []color.Rgb24 = &[_]color.Rgb24{};
     var data_found = false;
-    var result: color.PixelStorage = undefined;
+    var result: color.PixelStorage = .invalid;
+    errdefer result.deinit(allocator);
 
     var chunk_process_data = ChunkProcessData{
         .read_stream = read_stream,
@@ -490,7 +491,7 @@ fn readPalette(
     // We ignore if tRNS is already found
     if (data_found) {
         // If IDAT was already processed we skip and ignore this palette
-        try read_stream.seekBy(chunk_length + @sizeOf(u32));
+        try read_stream.seekBy(@as(i64, chunk_length) + @sizeOf(u32));
     } else {
         if (chunk_length % 3 != 0) {
             return Image.ReadError.InvalidData;
@@ -599,7 +600,8 @@ fn readPixels(
     const height = header.height;
     const channel_count = header.channelCount();
 
-    var result = try color.PixelStorage.init(allocator, dest_format, width * height);
+    const pixel_count = try Image.countPixels(width, height, dest_format, 1);
+    var result = try color.PixelStorage.init(allocator, dest_format, pixel_count);
     errdefer result.deinit(allocator);
 
     // Use temp allocator to allocate zlib decompression buffer
@@ -714,7 +716,6 @@ fn readPixels(
             (height + 1) / 2,
             height / 2,
         };
-        const pixel_bits = header.pixelBits();
         const deinterlace_bit_depth: u8 = if (header.bit_depth <= 8) 8 else 16;
         var dest_row = tmp_buffer[virtual_line_bytes * 2 ..];
 
@@ -723,7 +724,7 @@ fn readPixels(
             if (pass_width[pass] == 0 or pass_height[pass] == 0) {
                 continue;
             }
-            const pass_bytes = (pixel_bits * pass_width[pass] + 7) / 8;
+            const pass_bytes = header.passLineBytes(pass_width[pass]);
             const pass_length = pass_bytes + filter_stride;
             const result_pass_line_bytes = pixel_stride * pass_width[pass];
             const deinterlace_stride = xinc[pass] * pixel_stride;
@@ -1018,7 +1019,7 @@ pub const TrnsProcessor = struct {
         // We ignore if we encounter this chunk with color_type that already has alpha
         var result_format = data.current_format;
         if (self.processed) {
-            try data.read_stream.seekBy(data.chunk_length + @sizeOf(u32)); // Skip invalid
+            try data.read_stream.seekBy(@as(i64, data.chunk_length) + @sizeOf(u32)); // Skip invalid
             return result_format;
         }
         var reader = data.read_stream.reader();
@@ -1194,7 +1195,7 @@ pub const PlteProcessor = struct {
             .indexed1, .indexed2, .indexed4, .indexed8 => {
                 while (pixel_pos + 3 < data.dest_row.len) : (pixel_pos += pixel_stride) {
                     const index = data.dest_row[pixel_pos];
-                    const entry = self.palette[index];
+                    const entry = if (index < self.palette.len) self.palette[index] else color.Rgba32.from.rgba(0, 0, 0, 255);
                     data.dest_row[pixel_pos] = entry.r;
                     data.dest_row[pixel_pos + 1] = entry.g;
                     data.dest_row[pixel_pos + 2] = entry.b;
@@ -1204,7 +1205,7 @@ pub const PlteProcessor = struct {
             .indexed16 => {
                 while (pixel_pos + 3 < data.dest_row.len) : (pixel_pos += pixel_stride) {
                     const index = std.mem.bytesToValue(u16, &[2]u8{ data.dest_row[pixel_pos], data.dest_row[pixel_pos + 1] });
-                    const entry = self.palette[index];
+                    const entry = if (index < self.palette.len) self.palette[index] else color.Rgba32.from.rgba(0, 0, 0, 255);
                     data.dest_row[pixel_pos] = entry.r;
                     data.dest_row[pixel_pos + 1] = entry.g;
                     data.dest_row[pixel_pos + 2] = entry.b;
