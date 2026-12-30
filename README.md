@@ -17,7 +17,8 @@ upstream commit 65aaed2 with these changes. It is tested with Zig
   `tRNS` chunk longer than the palette is skipped instead of overflowing it.
 - **JPEG fixes.** Every pixel equals libjpeg-turbo's, colors of half the size
   included. Progressive files whose components have several blocks in an MCU
-  decode, and so do restart intervals of any length.
+  decode, and so do restart intervals of any length. A damaged file is refused
+  and no longer crashes the program.
 
 The JPEG XL, WebP and PNG sections below give the details.
 

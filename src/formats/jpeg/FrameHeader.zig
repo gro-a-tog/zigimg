@@ -64,6 +64,9 @@ pub fn read(allocator: std.mem.Allocator, reader: *std.Io.Reader) Image.ReadErro
     const height = try reader.takeInt(u16, .big);
     const width = try reader.takeInt(u16, .big);
 
+    // A height of zero stands for one that a later segment gives, which is not read.
+    if (width == 0 or height == 0) return Image.ReadError.InvalidData;
+
     const component_count = try reader.takeByte();
 
     if (component_count != 1 and component_count != 3) {
@@ -82,7 +85,7 @@ pub fn read(allocator: std.mem.Allocator, reader: *std.Io.Reader) Image.ReadErro
     }
 
     // see B 8.2 table for the meaning of this check.
-    std.debug.assert(segment_size == 8 + 3 * component_count);
+    if (segment_size != 8 + 3 * @as(u16, component_count)) return Image.ReadError.InvalidData;
 
     return FrameHeader{
         .allocator = allocator,

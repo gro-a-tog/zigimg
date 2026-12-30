@@ -373,6 +373,37 @@ test "Read scans of one component that has several blocks in an MCU" {
     try expectFixture("restart_422_progressive");
 }
 
+test "Refuse damaged files" {
+    const gpa = std.testing.allocator;
+    inline for (.{ "blend_420", "restart_422_progressive" }) |name| {
+        const whole = @embedFile("../fixtures/jpeg/" ++ name ++ ".jpg");
+        const damaged = try gpa.dupe(u8, whole);
+        defer gpa.free(damaged);
+        for (damaged, whole, 0..) |*byte, original, i| {
+            const values = [_]u8{ 0, 0x7F, 0xFF, original ^ 0x80, original +% 1 };
+            byte.* = values[i % values.len];
+            expectNoCrash(gpa, damaged);
+            byte.* = original;
+            if (i % 8 == 0) expectNoCrash(gpa, whole[0..i]);
+        }
+    }
+}
+
+/// Reads the picture in `bytes`, or finds out that it cannot be read.
+fn expectNoCrash(gpa: std.mem.Allocator, bytes: []const u8) void {
+    var image = Image.fromMemory(gpa, bytes) catch return;
+    image.deinit(gpa);
+}
+
+test "Free what was read when an allocation fails" {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, readFixture, .{@as([]const u8, @embedFile("../fixtures/jpeg/restart_422_progressive.jpg"))});
+}
+
+fn readFixture(gpa: std.mem.Allocator, bytes: []const u8) !void {
+    var image = try Image.fromMemory(gpa, bytes);
+    image.deinit(gpa);
+}
+
 test "JPEG writer quality tests" {
     var read_buffer: [4096]u8 = undefined;
     for (testCases) |tc| {

@@ -47,24 +47,6 @@ pub fn init(frame: *const Frame, read_stream: *io.ReadStream) Image.ReadError!Sc
     var i: usize = 0;
     while (i < component_count) : (i += 1) {
         components[i] = try ScanComponentSpec.read(reader);
-
-        var valid_component: bool = false;
-        for (frame.frame_header.components) |frame_component| {
-            if (frame_component.id == components[i].?.component_id) {
-                valid_component = true;
-            }
-        }
-
-        if (frame.dc_huffman_tables[components[i].?.dc_table_selector] != null) {
-            valid_component = true;
-        }
-        if (frame.ac_huffman_tables[components[i].?.ac_table_selector] != null) {
-            valid_component = true;
-        }
-
-        if (!valid_component) {
-            return Image.ReadError.InvalidData;
-        }
     }
 
     const start_of_spectral_selection = try reader.takeByte();
@@ -99,7 +81,19 @@ pub fn init(frame: *const Frame, read_stream: *io.ReadStream) Image.ReadError!Sc
     const approximation_low: u4 = @intCast(approximation_bits & 0b1111);
     if (JPEG_VERY_DEBUG) std.debug.print("  Approximation bit position: high={} low={}\n", .{ approximation_high, approximation_low });
 
-    std.debug.assert(segment_size == 2 * component_count + 1 + 2 + 1 + 2);
+    // T.81, Table B.3.
+    if (approximation_low > 13) return Image.ReadError.InvalidData;
+    if (segment_size != 2 * @as(u16, component_count) + 1 + 2 + 1 + 2) return Image.ReadError.InvalidData;
+
+    // A later scan of a DC coefficient reads single bits, and no codes.
+    const decodes_dc = start_of_spectral_selection == 0 and (approximation_high == 0 or frame.frame_type == Markers.sof0);
+    const decodes_ac = end_of_spectral_selection != 0;
+    for (components[0..component_count]) |component| {
+        const dc = component.?.dc_table_selector;
+        const ac = component.?.ac_table_selector;
+        if (decodes_dc and (dc > 3 or frame.dc_huffman_tables[dc] == null)) return Image.ReadError.InvalidData;
+        if (decodes_ac and (ac > 3 or frame.ac_huffman_tables[ac] == null)) return Image.ReadError.InvalidData;
+    }
 
     return Scan{
         .frame = frame,
@@ -184,17 +178,17 @@ fn divCeil(numerator: usize, denominator: usize) usize {
 
 fn decodeBlockProgressive(self: *Scan, component: *const ScanComponentSpec, block: *Block, component_index: usize, skips: *u32) Image.ReadError!void {
     if (self.start_of_spectral_selection == 0) {
-        self.reader.setHuffmanTable(&self.frame.dc_huffman_tables[component.dc_table_selector].?);
         if (self.approximation_high == 0) {
+            self.reader.setHuffmanTable(&self.frame.dc_huffman_tables[component.dc_table_selector].?);
             const maybe_magnitude = try self.reader.readCode();
             if (maybe_magnitude > 11) return Image.ReadError.InvalidData;
             const diff = try self.reader.readMagnitudeCoded(@intCast(maybe_magnitude));
-            const dc_coefficient = diff + self.prediction_values[component_index];
+            const dc_coefficient = diff +% self.prediction_values[component_index];
             self.prediction_values[component_index] = dc_coefficient;
             block[0] = dc_coefficient << self.approximation_low;
         } else if (self.approximation_high != 0) {
             const bit: u32 = try self.reader.readBits(1);
-            block[0] += @bitCast(bit << self.approximation_low);
+            block[0] +%= @bitCast(bit << self.approximation_low);
         }
     } else if (self.start_of_spectral_selection != 0) {
         self.reader.setHuffmanTable(&self.frame.ac_huffman_tables[component.ac_table_selector].?);
@@ -219,22 +213,14 @@ fn decodeBlockProgressive(self: *Scan, component: *const ScanComponentSpec, bloc
                         coeff = try self.reader.readMagnitudeCoded(@intCast(maybe_magnitude));
                     }
 
-                    for (0..zero_run_length) |_| {
-                        block[ZigzagOffsets[ac]] = 0;
-                        ac += 1;
-                    }
+                    ac += zero_run_length;
+                    if (ac > 63) return Image.ReadError.InvalidData;
                     block[ZigzagOffsets[ac]] = coeff << self.approximation_low;
                     ac += 1;
                 }
             }
 
-            if (skips.* > 0) {
-                skips.* -= 1;
-                while (ac <= self.end_of_spectral_selection) {
-                    block[ZigzagOffsets[ac]] = 0;
-                    ac += 1;
-                }
-            }
+            if (skips.* > 0) skips.* -= 1;
         } else if (self.approximation_high != 0) {
             const bit: i32 = @as(i32, 1) << self.approximation_low;
             var ac: usize = self.start_of_spectral_selection;
@@ -270,7 +256,7 @@ fn decodeBlockProgressive(self: *Scan, component: *const ScanComponentSpec, bloc
                         } else {
                             const sign_bit: u32 = try self.reader.readBits(1);
                             if (sign_bit != 0) {
-                                block[ZigzagOffsets[ac]] += if (block[ZigzagOffsets[ac]] > 0) bit else -bit;
+                                block[ZigzagOffsets[ac]] +%= if (block[ZigzagOffsets[ac]] > 0) bit else -bit;
                             }
                             ac += 1;
                         }
@@ -283,7 +269,7 @@ fn decodeBlockProgressive(self: *Scan, component: *const ScanComponentSpec, bloc
                     if (block[ZigzagOffsets[ac]] != 0) {
                         const sign_bit: u32 = try self.reader.readBits(1);
                         if (sign_bit != 0) {
-                            block[ZigzagOffsets[ac]] += if (block[ZigzagOffsets[ac]] > 0) bit else -bit;
+                            block[ZigzagOffsets[ac]] +%= if (block[ZigzagOffsets[ac]] > 0) bit else -bit;
                         }
                     }
                 }
@@ -299,7 +285,7 @@ fn decodeBlockBaseline(self: *Scan, component: *const ScanComponentSpec, block: 
     var maybe_magnitude = try self.reader.readCode();
     if (maybe_magnitude > 11) return Image.ReadError.InvalidData;
     const diff: i32 = try self.reader.readMagnitudeCoded(@intCast(maybe_magnitude));
-    const dc_coefficient = diff + self.prediction_values[component_destination];
+    const dc_coefficient = diff +% self.prediction_values[component_destination];
     self.prediction_values[component_destination] = dc_coefficient;
 
     block[0] = dc_coefficient;
@@ -319,6 +305,7 @@ fn decodeBlockBaseline(self: *Scan, component: *const ScanComponentSpec, block: 
         const ac_coefficient: i11 = @intCast(try self.reader.readMagnitudeCoded(@intCast(maybe_magnitude)));
 
         ac += zero_run_length;
+        if (ac > 63) return Image.ReadError.InvalidData;
         block[ZigzagOffsets[ac]] = ac_coefficient;
     }
 }
@@ -333,7 +320,7 @@ pub const ScanComponentSpec = struct {
         const entropy_coding_selectors = try reader.takeByte();
 
         const dc_table_selector: u4 = @intCast(entropy_coding_selectors >> 4);
-        const ac_table_selector: u4 = @intCast(entropy_coding_selectors & 0b11);
+        const ac_table_selector: u4 = @intCast(entropy_coding_selectors & 0xF);
 
         if (JPEG_VERY_DEBUG) {
             std.debug.print("    Component spec: selector={}, DC table ID={}, AC table ID={}\n", .{ component_id, dc_table_selector, ac_table_selector });

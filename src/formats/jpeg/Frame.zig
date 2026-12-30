@@ -43,7 +43,8 @@ vertical_sampling_factor_max: usize = 0,
 const JPEG_DEBUG = false;
 
 pub fn read(allocator: std.mem.Allocator, frame_type: Markers, quantization_tables: *[4]?QuantizationTable, dc_huffman_tables: *[4]?HuffmanTable, ac_huffman_tables: *[4]?HuffmanTable, reader: *std.Io.Reader) Image.ReadError!Frame {
-    const frame_header = try FrameHeader.read(allocator, reader);
+    var frame_header = try FrameHeader.read(allocator, reader);
+    errdefer frame_header.deinit();
 
     const horizontal_sampling_factor_max = frame_header.getMaxHorizontalSamplingFactor();
     const vertical_sampling_factor_max = frame_header.getMaxVerticalSamplingFactor();
@@ -57,7 +58,7 @@ pub fn read(allocator: std.mem.Allocator, frame_type: Markers, quantization_tabl
     // A coefficient that no scan holds is zero.
     @memset(block_storage, @splat(@splat(0)));
 
-    var self = Frame{
+    return .{
         .allocator = allocator,
         .frame_header = frame_header,
         .quantization_tables = quantization_tables,
@@ -72,25 +73,10 @@ pub fn read(allocator: std.mem.Allocator, frame_type: Markers, quantization_tabl
         .horizontal_sampling_factor_max = horizontal_sampling_factor_max,
         .vertical_sampling_factor_max = vertical_sampling_factor_max,
     };
-    errdefer self.deinit();
-
-    return self;
 }
 
 pub fn deinit(self: *Frame) void {
     self.allocator.free(self.block_storage);
-    for (self.dc_huffman_tables) |*maybe_huffman_table| {
-        if (maybe_huffman_table.*) |*huffman_table| {
-            huffman_table.deinit();
-        }
-    }
-
-    for (self.ac_huffman_tables) |*maybe_huffman_table| {
-        if (maybe_huffman_table.*) |*huffman_table| {
-            huffman_table.deinit();
-        }
-    }
-
     self.frame_header.deinit();
 }
 

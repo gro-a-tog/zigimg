@@ -47,15 +47,20 @@ pub const JPEG = struct {
     }
 
     pub fn deinit(self: *JPEG) void {
-        if (self.frame) |*frame| {
-            frame.deinit();
-        }
+        if (self.frame) |*frame| frame.deinit();
+        for (&self.dc_huffman_tables) |*maybe_table| if (maybe_table.*) |*table| table.deinit();
+        for (&self.ac_huffman_tables) |*maybe_table| if (maybe_table.*) |*table| table.deinit();
+    }
+
+    /// Takes the length of a segment, and returns it without its own two bytes.
+    fn takeSegmentLen(reader: *std.Io.Reader) Image.ReadError!u16 {
+        const len = try reader.takeInt(u16, .big);
+        return std.math.sub(u16, len, 2) catch Image.ReadError.InvalidData;
     }
 
     fn parseDefineQuantizationTables(self: *JPEG, reader: *std.Io.Reader) Image.ReadError!void {
-        var segment_size = try reader.takeInt(u16, .big);
+        var segment_size = try takeSegmentLen(reader);
         if (JPEG_DEBUG) std.debug.print("DefineQuantizationTables: segment size = 0x{X}\n", .{segment_size});
-        segment_size -= 2;
 
         while (segment_size > 0) {
             const precision_and_destination = try reader.takeByte();
@@ -63,10 +68,11 @@ pub const JPEG = struct {
             const table_destination = precision_and_destination & 0b11;
 
             const quantization_table = try QuantizationTable.read(table_precision, reader);
-            switch (quantization_table) {
-                .q8 => segment_size -= 64 + 1,
-                .q16 => segment_size -= 128 + 1,
-            }
+            const table_size: u16 = switch (quantization_table) {
+                .q8 => 64 + 1,
+                .q16 => 128 + 1,
+            };
+            segment_size = std.math.sub(u16, segment_size, table_size) catch return Image.ReadError.InvalidData;
 
             self.quantization_tables[table_destination] = quantization_table;
             if (JPEG_DEBUG) std.debug.print("  Table with precision {} installed at {}\n", .{ table_precision, table_destination });
@@ -117,13 +123,14 @@ pub const JPEG = struct {
 
             if (JPEG_DEBUG) std.debug.print("Parsing marker value: 0x{X}\n", .{marker});
 
-            switch (@as(Markers, @fromBackingInt(@intCast(marker)))) {
+            const known_marker = std.enums.fromInt(Markers, marker) orelse return Image.ReadError.InvalidData;
+            switch (known_marker) {
                 .sof0, .sof2 => { // Baseline DCT, progressive DCT Huffman coding
                     if (self.frame != null) {
                         return Image.Error.Unsupported;
                     }
 
-                    self.frame = try Frame.read(self.allocator, @fromBackingInt(@intCast(marker)), &self.quantization_tables, &self.dc_huffman_tables, &self.ac_huffman_tables, reader);
+                    self.frame = try Frame.read(self.allocator, known_marker, &self.quantization_tables, &self.dc_huffman_tables, &self.ac_huffman_tables, reader);
                     try self.initializePixels(pixels_opt);
                 },
 
@@ -152,14 +159,12 @@ pub const JPEG = struct {
                 .comment => {
                     if (JPEG_DEBUG) std.debug.print("Skipping comment segment\n", .{});
 
-                    const comment_length = try reader.takeInt(u16, .big);
-                    try read_stream.seekBy(comment_length - 2);
+                    try read_stream.seekBy(try takeSegmentLen(reader));
                 },
 
                 .app0, .app1, .app2, .app3, .app4, .app5, .app6, .app7, .app8, .app9, .app10, .app11, .app12, .app13, .app14, .app15 => {
                     if (JPEG_DEBUG) std.debug.print("Skipping application data segment\n", .{});
-                    const application_data_length = try reader.takeInt(u16, .big);
-                    try read_stream.seekBy(application_data_length - 2);
+                    try read_stream.seekBy(try takeSegmentLen(reader));
                 },
                 .define_restart_interval => {
                     try self.parseDefineRestartInterval(reader);
@@ -281,14 +286,14 @@ pub const JPEG = struct {
     }
 
     fn parseDefineHuffmanTables(self: *JPEG, reader: *std.Io.Reader) Image.ReadError!void {
-        var segment_size = try reader.takeInt(u16, .big);
+        var segment_size = try takeSegmentLen(reader);
         if (JPEG_DEBUG) std.debug.print("DefineHuffmanTables: segment size = 0x{X}\n", .{segment_size});
-        segment_size -= 2;
 
         while (segment_size > 0) {
             const class_and_destination = try reader.takeByte();
             const table_class = class_and_destination >> 4;
             const table_destination = class_and_destination & 0x0F;
+            if (table_destination > 3) return Image.ReadError.InvalidData;
 
             const huffman_table = try HuffmanTable.read(self.allocator, table_class, reader);
 
@@ -307,13 +312,13 @@ pub const JPEG = struct {
             if (JPEG_DEBUG) std.debug.print("  Table with class {} installed at {}\n", .{ table_class, table_destination });
 
             // Class+Destination + code counts + code table
-            segment_size -= 1 + 16 + @as(u16, @intCast(huffman_table.code_map.count()));
+            const table_size = 1 + 16 + @as(u16, @intCast(huffman_table.code_map.count()));
+            segment_size = std.math.sub(u16, segment_size, table_size) catch return Image.ReadError.InvalidData;
         }
     }
 
     fn parseDefineRestartInterval(self: *JPEG, reader: *std.Io.Reader) !void {
-        const segment_length = try reader.takeInt(u16, .big);
-        std.debug.assert(segment_length - 4 == 0);
+        if (try takeSegmentLen(reader) != 2) return Image.ReadError.InvalidData;
 
         self.restart_interval = try reader.takeInt(u16, .big);
 
