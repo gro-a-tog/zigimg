@@ -209,9 +209,10 @@ pub const Options = struct {
     max_threads: ?usize = null,
     /// Mix spot colour extra channels into the colour channels, like djxl.
     render_spot_colours: bool = true,
-    /// Images or frames with more pixels than this are rejected as invalid,
-    /// which bounds the memory a damaged or hostile file can claim.
-    max_pixels: u64 = 1 << 32,
+    /// The most samples, over all channels, that the frames held at once may
+    /// have. A sample takes four bytes while it is decoded, and a file of a few
+    /// bytes can announce any size. More is `error.ImageTooBig`.
+    max_samples: u64 = Image.max_pixel_bytes / @sizeOf(f32),
 };
 
 /// Options used when decoding through the `Image` API.
@@ -240,7 +241,8 @@ pub const Decoder = struct {
         var br = bit_reader.BitReader.init(container.codestream);
         var header = try headers.ImageHeader.read(allocator, &br);
         errdefer header.deinit(allocator);
-        if (@as(u64, header.size.width) * header.size.height > options.max_pixels) return error.InvalidData;
+        const channel_count = header.metadata.colorChannels() + header.metadata.extra_channels.len;
+        if (@as(u64, header.size.width) * header.size.height *| channel_count > options.max_samples) return error.ImageTooBig;
 
         var icc_profile: ?[]u8 = null;
         errdefer if (icc_profile) |p| allocator.free(p);
@@ -251,7 +253,7 @@ pub const Decoder = struct {
 
         // The preview frame is not decoded.
         if (header.metadata.preview != null) {
-            var preview = try frame.Frame.read(allocator, &br, &header, options.max_pixels);
+            var preview = try frame.Frame.read(allocator, &br, &header, options.max_samples);
             preview.deinit(allocator);
         }
 
@@ -357,74 +359,115 @@ pub const Decoder = struct {
         slots[index] = rendered;
     }
 
-    /// Decodes the image into float channels, one `FrameImage` per displayed
-    /// frame, without applying the orientation. Colour channels come first,
-    /// then every extra channel of the image header.
-    pub fn decodeFrames(self: *Decoder) Image.ReadError![]render.FrameImage {
-        const allocator = self.allocator;
+    /// Decodes the displayed frames one after the other, keeping the frames
+    /// that later ones refer to.
+    pub const FrameIterator = struct {
+        decoder: *Decoder,
+        br: bit_reader.BitReader,
+        references: ReferenceSlots = @splat(null),
+        lf_frames: ReferenceSlots = @splat(null),
+        visible_frames: usize = 0,
+        invisible_frames: usize = 0,
+        is_finished: bool = false,
+
+        pub fn deinit(self: *FrameIterator) void {
+            freeSlots(self.decoder.allocator, &self.references);
+            freeSlots(self.decoder.allocator, &self.lf_frames);
+            self.* = undefined;
+        }
+
+        /// How many samples the kept frames have.
+        fn countSamples(self: *const FrameIterator) u64 {
+            var count: u64 = 0;
+            for (self.references ++ self.lf_frames) |slot| {
+                if (slot) |f| count += @as(u64, f.width) * f.height * f.channels.len;
+            }
+            return count;
+        }
+
+        /// Returns the next displayed frame as float channels, or null after
+        /// the last one. Caller owns the frame. The orientation is not applied.
+        /// Colour channels come first, then every extra channel of the image
+        /// header.
+        pub fn next(self: *FrameIterator) Image.ReadError!?render.FrameImage {
+            const decoder = self.decoder;
+            const allocator = decoder.allocator;
+            while (!self.is_finished) {
+                var current = try frame.Frame.read(allocator, &self.br, &decoder.header, decoder.options.max_samples -| self.countSamples());
+                defer current.deinit(allocator);
+                const header = &current.header;
+                self.is_finished = header.is_last;
+                if (header.isKeyframe()) {
+                    self.visible_frames += 1;
+                    self.invisible_frames = 0;
+                } else {
+                    self.invisible_frames += 1;
+                }
+
+                var rendered = try decoder.renderFrame(&current, &self.references, &self.lf_frames, self.visible_frames, self.invisible_frames);
+                var rendered_owned = true;
+                defer if (rendered_owned) rendered.deinit(allocator);
+
+                if (header.frame_type == .lf) {
+                    storeSlot(allocator, &self.lf_frames, header.lf_level - 1, rendered);
+                    rendered_owned = false;
+                    continue;
+                }
+                const can_reference = header.canReference();
+                if (can_reference and header.save_before_ct) {
+                    storeSlot(allocator, &self.references, header.save_as_reference, try rendered.clone(allocator));
+                }
+                try render.convertColour(allocator, decoder.par, &decoder.header, header, &rendered, decoder.output_encoding);
+
+                // The frame on the image canvas.
+                var canvas: render.RenderedFrame = undefined;
+                if (render.needsBlending(header)) {
+                    canvas = try render.composite(allocator, &decoder.header, header, &rendered, &self.references);
+                } else {
+                    canvas = rendered;
+                    rendered_owned = false;
+                }
+                var canvas_owned = true;
+                defer if (canvas_owned) canvas.deinit(allocator);
+
+                const keyframe = header.isKeyframe();
+                if (can_reference and !header.save_before_ct) {
+                    storeSlot(allocator, &self.references, header.save_as_reference, if (keyframe) try canvas.clone(allocator) else canvas);
+                    if (!keyframe) canvas_owned = false;
+                }
+                if (keyframe) {
+                    if (decoder.options.render_spot_colours) render.renderSpotColours(&decoder.header, &canvas);
+                    canvas_owned = false;
+                    return canvas.toFrameImage(decoder.frameDuration(header.duration));
+                }
+            }
+            return null;
+        }
+    };
+
+    /// Returns an iterator over the displayed frames. The decoder must outlive
+    /// it.
+    pub fn iterateFrames(self: *Decoder) Image.ReadError!FrameIterator {
         var br = bit_reader.BitReader.init(self.container.codestream);
         try br.skipBits(self.frames_offset * 8);
+        return .{ .decoder = self, .br = br };
+    }
 
-        var references: ReferenceSlots = @splat(null);
-        defer freeSlots(allocator, &references);
-        var lf_frames: ReferenceSlots = @splat(null);
-        defer freeSlots(allocator, &lf_frames);
+    /// Decodes the image into float channels, one `FrameImage` per displayed
+    /// frame, as `FrameIterator.next` returns them.
+    pub fn decodeFrames(self: *Decoder) Image.ReadError![]render.FrameImage {
+        const allocator = self.allocator;
+        var iterator = try self.iterateFrames();
+        defer iterator.deinit();
         var frames: std.ArrayList(render.FrameImage) = .empty;
         errdefer {
             for (frames.items) |*f| f.deinit(allocator);
             frames.deinit(allocator);
         }
-        var visible_frames: usize = 0;
-        var invisible_frames: usize = 0;
-
-        while (true) {
-            var current = try frame.Frame.read(allocator, &br, &self.header, self.options.max_pixels);
-            defer current.deinit(allocator);
-            const header = &current.header;
-            if (header.isKeyframe()) {
-                visible_frames += 1;
-                invisible_frames = 0;
-            } else {
-                invisible_frames += 1;
-            }
-
-            var rendered = try self.renderFrame(&current, &references, &lf_frames, visible_frames, invisible_frames);
-            var rendered_owned = true;
-            defer if (rendered_owned) rendered.deinit(allocator);
-
-            if (header.frame_type == .lf) {
-                storeSlot(allocator, &lf_frames, header.lf_level - 1, rendered);
-                rendered_owned = false;
-                continue;
-            }
-            const can_reference = header.canReference();
-            if (can_reference and header.save_before_ct) {
-                storeSlot(allocator, &references, header.save_as_reference, try rendered.clone(allocator));
-            }
-            try render.convertColour(allocator, self.par, &self.header, header, &rendered, self.output_encoding);
-
-            // The frame on the image canvas.
-            var canvas: render.RenderedFrame = undefined;
-            if (render.needsBlending(header)) {
-                canvas = try render.composite(allocator, &self.header, header, &rendered, &references);
-            } else {
-                canvas = rendered;
-                rendered_owned = false;
-            }
-            var canvas_owned = true;
-            defer if (canvas_owned) canvas.deinit(allocator);
-
-            const keyframe = header.isKeyframe();
-            if (can_reference and !header.save_before_ct) {
-                storeSlot(allocator, &references, header.save_as_reference, if (keyframe) try canvas.clone(allocator) else canvas);
-                if (!keyframe) canvas_owned = false;
-            }
-            if (keyframe) {
-                if (self.options.render_spot_colours) render.renderSpotColours(&self.header, &canvas);
-                try frames.append(allocator, canvas.toFrameImage(self.frameDuration(header.duration)));
-                canvas_owned = false;
-            }
-            if (header.is_last) break;
+        while (try iterator.next()) |frame_image| {
+            var owned = frame_image;
+            errdefer owned.deinit(allocator);
+            try frames.append(allocator, owned);
         }
         if (frames.items.len == 0) return error.InvalidData;
         return frames.toOwnedSlice(allocator);
@@ -460,14 +503,14 @@ pub const Decoder = struct {
         }
         var decoded = try frame.decodeVarDct(current, allocator, &self.header, lf_views, self.par);
         defer decoded.deinit(allocator);
+        const sigma_grids = try allocator.alloc(?*const render.FloatPlane, decoded.lf_groups.len);
+        defer allocator.free(sigma_grids);
+        for (sigma_grids, decoded.lf_groups) |*g, *lf_group| g.* = if (lf_group.hf_meta) |*m| &m.epf_sigma else null;
         const colour_planes = try allocator.alloc(render.FloatPlane, 3);
         for (colour_planes, &decoded.planes) |*dst, *src| {
             dst.* = src.*;
             src.* = render.FloatPlane.empty;
         }
-        const sigma_grids = try allocator.alloc(?*const render.FloatPlane, decoded.lf_groups.len);
-        defer allocator.free(sigma_grids);
-        for (sigma_grids, decoded.lf_groups) |*g, *lf_group| g.* = if (lf_group.hf_meta) |*m| &m.epf_sigma else null;
         const corr = decoded.lf_global.lf_chan_corr;
         return render.renderFrame(allocator, &self.header, header, .{
             .colour_planes = colour_planes,
@@ -491,21 +534,33 @@ pub const Decoder = struct {
     /// one entry per displayed frame, the first one shared with `pixels`.
     pub fn decode(self: *Decoder) Image.ReadError!Image {
         const allocator = self.allocator;
-        const frames = try self.decodeFrames();
-        defer self.freeFrames(frames);
+        var iterator = try self.iterateFrames();
+        defer iterator.deinit();
 
-        var image = try render.frameToImage(allocator, &self.header, &frames[0], self.options.apply_orientation);
+        const first = try self.nextImage(&iterator, 0) orelse return error.InvalidData;
+        var image = first.image;
         errdefer image.deinit(allocator);
         const animation = self.header.metadata.animation orelse return image;
 
         image.animation.loop_count = if (animation.num_loops == 0) Image.AnimationLoopInfinite else @intCast(@min(animation.num_loops, std.math.maxInt(i32)));
-        try image.animation.frames.append(allocator, .{ .pixels = image.pixels, .duration = frames[0].duration });
-        for (frames[1..]) |*f| {
-            var next = try render.frameToImage(allocator, &self.header, f, self.options.apply_orientation);
-            errdefer next.deinit(allocator);
-            try image.animation.frames.append(allocator, .{ .pixels = next.pixels, .duration = f.duration });
+        try image.animation.frames.append(allocator, .{ .pixels = image.pixels, .duration = first.duration });
+        while (try self.nextImage(&iterator, image.animation.frames.items.len)) |next| {
+            var next_image = next.image;
+            errdefer next_image.deinit(allocator);
+            try image.animation.frames.append(allocator, .{ .pixels = next_image.pixels, .duration = next.duration });
         }
         return image;
+    }
+
+    /// The next displayed frame as pixels, unless they do not fit beside the
+    /// `held` frames before it.
+    fn nextImage(self: *Decoder, iterator: *FrameIterator, held: usize) Image.ReadError!?struct { image: Image, duration: f32 } {
+        var frame_image = try iterator.next() orelse return null;
+        defer frame_image.deinit(self.allocator);
+        const format = render.pixelFormat(self.metadata(), frame_image.num_color, self.metadata().alphaChannel() != null);
+        _ = try Image.countPixels(frame_image.width, frame_image.height, format, held + 1);
+        const image = try render.frameToImage(self.allocator, &self.header, &frame_image, self.options.apply_orientation);
+        return .{ .image = image, .duration = frame_image.duration };
     }
 };
 

@@ -235,7 +235,7 @@ pub const FrameHeader = struct {
     restoration_filter: RestorationFilter = .{},
     bit_depth: headers.BitDepth,
 
-    pub fn read(allocator: std.mem.Allocator, br: *BitReader, image: *const headers.ImageHeader, max_pixels: u64) !FrameHeader {
+    pub fn read(allocator: std.mem.Allocator, br: *BitReader, image: *const headers.ImageHeader, max_samples: u64) !FrameHeader {
         const metadata = &image.metadata;
         const num_extra = metadata.extra_channels.len;
         var header = FrameHeader{ .width = image.size.width, .height = image.size.height, .bit_depth = metadata.bit_depth };
@@ -250,6 +250,7 @@ pub const FrameHeader = struct {
         const all_default = try br.readBool();
         if (all_default) {
             header.encoded_color_channels = defaultColorChannels(header.encoding, header.do_ycbcr, metadata);
+            if (header.countSamples() > max_samples) return error.ImageTooBig;
             return header;
         }
 
@@ -284,7 +285,7 @@ pub const FrameHeader = struct {
         }
         if (header.width == 0 or header.height == 0) return error.InvalidData;
         if (header.width > MAX_FRAME_DIMENSION or header.height > MAX_FRAME_DIMENSION) return error.InvalidData;
-        if (@as(u64, header.width) * header.height > max_pixels) return error.InvalidData;
+        if (header.countSamples() > max_samples) return error.ImageTooBig;
 
         const crop = CropInfo{ .have_crop = header.have_crop, .x0 = header.x0, .y0 = header.y0, .width = header.width, .height = header.height };
         const normal = header.frame_type.isNormal();
@@ -345,6 +346,11 @@ pub const FrameHeader = struct {
         self.* = undefined;
     }
 
+    /// Samples of the frame at its full size, over all channels.
+    fn countSamples(self: *const FrameHeader) u64 {
+        return @as(u64, self.width) * self.height *| (self.encoded_color_channels + self.ec_upsampling.len);
+    }
+
     fn defaultColorChannels(encoding: Encoding, do_ycbcr: bool, metadata: *const headers.ImageMetadata) u32 {
         const grayscale = encoding == .modular and !do_ycbcr and !metadata.xyb_encoded and metadata.isGrayscale();
         return if (grayscale) 1 else 3;
@@ -401,7 +407,7 @@ pub const FrameHeader = struct {
     }
 
     pub fn numGroups(self: *const FrameHeader) u32 {
-        // Bounded by the pixel limit: at most max_pixels / 128^2 groups.
+        // Bounded by the size of a frame, 2^30 samples to a side.
         return self.groupsPerRow() * divCeil(self.colorSampleHeight(), self.groupDim());
     }
 
@@ -574,10 +580,10 @@ pub const Frame = struct {
 
     /// Reads the header and TOC at the current (bit) position of `br`, which
     /// must read the codestream, and slices the section bytes.
-    pub fn read(allocator: std.mem.Allocator, br: *BitReader, image: *const headers.ImageHeader, max_pixels: u64) !Frame {
+    pub fn read(allocator: std.mem.Allocator, br: *BitReader, image: *const headers.ImageHeader, max_samples: u64) !Frame {
         try br.zeroPadToByte();
         const start = br.bytePosition();
-        var header = try FrameHeader.read(allocator, br, image, max_pixels);
+        var header = try FrameHeader.read(allocator, br, image, max_samples);
         errdefer header.deinit(allocator);
         var toc = try Toc.read(allocator, br, &header);
         errdefer toc.deinit(allocator);

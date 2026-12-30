@@ -457,6 +457,8 @@ pub const HfMetadata = struct {
                 const size = dct_select.blockSize();
                 const dw: usize = size[0];
                 const dh: usize = size[1];
+                // A larger block has no counterpart in a subsampled channel.
+                if ((h_upsample or v_upsample) and dw * dh > 1) return error.InvalidData;
                 if (x % 32 + dw > 32 or y % 32 + dh > 32) return error.InvalidData;
                 if (x + dw > bw or y + dh > bh) return error.InvalidData;
 

@@ -102,6 +102,11 @@ const Cursor = struct {
         return value;
     }
 
+    /// A `varint` that must fit in `T`.
+    fn varintCast(self: *Cursor, comptime T: type) !T {
+        return std.math.cast(T, try self.varint()) orelse error.InvalidData;
+    }
+
     fn take(self: *Cursor, n: usize) ![]const u8 {
         if (n > self.data.len - self.pos) return error.InvalidData;
         const out = self.data[self.pos..][0..n];
@@ -208,16 +213,16 @@ pub fn decodeStream(allocator: std.mem.Allocator, stream: []const u8) ![]u8 {
                 2...20 => common_tags[tagcode - 2],
                 else => return error.InvalidData,
             };
-            const tagstart: u32 = if (command & 64 == 0) prev_tagstart + prev_tagsize else @intCast(try commands.varint());
+            const tagstart: u32 = if (command & 64 == 0) prev_tagstart + prev_tagsize else try commands.varintCast(u32);
             var tagsize: u32 = prev_tagsize;
             if (command & 128 != 0) {
-                tagsize = @intCast(try commands.varint());
+                tagsize = try commands.varintCast(u32);
             } else if (std.mem.eql(u8, tag, "rXYZ") or std.mem.eql(u8, tag, "gXYZ") or std.mem.eql(u8, tag, "bXYZ") or
                 std.mem.eql(u8, tag, "kXYZ") or std.mem.eql(u8, tag, "wtpt") or std.mem.eql(u8, tag, "bkpt") or std.mem.eql(u8, tag, "lumi"))
             {
                 tagsize = 20;
             }
-            if (@as(u64, tagstart) + tagsize > output_size) return error.InvalidData;
+            if (@as(u64, tagstart) + tagsize > output_size or out.items.len > output_size) return error.InvalidData;
             prev_tagstart = tagstart;
             prev_tagsize = tagsize;
 
@@ -244,13 +249,14 @@ pub fn decodeStream(allocator: std.mem.Allocator, stream: []const u8) ![]u8 {
 
     // Main data.
     while (commands.byte()) |command| {
+        if (out.items.len > output_size) return error.InvalidData;
         switch (command) {
             1 => {
-                const num: usize = @intCast(try commands.varint());
+                const num = try commands.varintCast(usize);
                 try out.appendSlice(allocator, try data.take(num));
             },
             2, 3 => {
-                const num: usize = @intCast(try commands.varint());
+                const num = try commands.varintCast(usize);
                 const shuffled = try shuffle(allocator, try data.take(num), if (command == 2) 2 else 4);
                 defer allocator.free(shuffled);
                 try out.appendSlice(allocator, shuffled);
@@ -262,12 +268,12 @@ pub fn decodeStream(allocator: std.mem.Allocator, stream: []const u8) ![]u8 {
                 if (width == 3 or order == 3) return error.InvalidData;
                 var stride: usize = width;
                 if (flags & 16 != 0) {
-                    stride = @intCast(try commands.varint());
+                    stride = try commands.varintCast(usize);
                     if (stride < width) return error.InvalidData;
                 }
                 if (stride *| 4 >= out.items.len) return error.InvalidData;
 
-                const num: usize = @intCast(try commands.varint());
+                const num = try commands.varintCast(usize);
                 const raw = try data.take(num);
                 const bytes = if (width == 1) raw else try shuffle(allocator, raw, width);
                 defer if (width != 1) allocator.free(bytes);
@@ -336,7 +342,9 @@ fn nearXy(a: [2]f32, b: [2]f32) bool {
     return @abs(a[0] - b[0]) < 1e-4 and @abs(a[1] - b[1]) < 1e-4;
 }
 
-fn customXy(xy: [2]f32) headers.CustomXy {
+/// Null when the codestream could not signal the coordinates.
+fn customXy(xy: [2]f32) ?headers.CustomXy {
+    for (xy) |v| if (!(@abs(v) < 2)) return null;
     return .{ .x = @intFromFloat(@round(xy[0] * 1e6)), .y = @intFromFloat(@round(xy[1] * 1e6)) };
 }
 
@@ -481,7 +489,7 @@ pub fn profileToEncoding(profile: []const u8) ?headers.ColorEncoding {
     else if (nearXy(white_xy, colour.illuminant_e))
         .e
     else
-        .{ .custom = customXy(white_xy) };
+        .{ .custom = customXy(white_xy) orelse return null };
 
     var primaries: headers.Primaries = .srgb;
     if (!gray) {
@@ -506,7 +514,11 @@ pub fn profileToEncoding(profile: []const u8) ?headers.ColorEncoding {
         else if (nearXy(p[0], colour.primaries_bt2100[0]) and nearXy(p[1], colour.primaries_bt2100[1]) and nearXy(p[2], colour.primaries_bt2100[2]))
             .bt2100
         else
-            .{ .custom = .{ .red = customXy(p[0]), .green = customXy(p[1]), .blue = customXy(p[2]) } };
+            .{ .custom = .{
+                .red = customXy(p[0]) orelse return null,
+                .green = customXy(p[1]) orelse return null,
+                .blue = customXy(p[2]) orelse return null,
+            } };
     }
     return .{
         .color_space = if (gray) .gray else .rgb,

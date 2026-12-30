@@ -30,7 +30,8 @@ pub var debug_trace: bool = false;
 
 const MAX_TREE_NODES = 1 << 26;
 const MAX_TRANSFORMS = 512;
-const MAX_TRANSFORMED_CHANNELS = 1 << 16;
+/// Limit of the specification's highest level.
+pub const max_transformed_channels = 1 << 16;
 
 //------------------------------------------------------------------------------
 // Channels
@@ -323,7 +324,7 @@ fn readLocalHeader(allocator: std.mem.Allocator, br: *BitReader, channels: *cons
         };
         for (transformed.info.items, 0..) |ch, i| std.debug.print("  ch{d}: {d}x{d} shift {d},{d}\n", .{ i, ch.width, ch.height, ch.hshift, ch.vshift });
     }
-    if (transformed.info.items.len > MAX_TRANSFORMED_CHANNELS) return error.InvalidData;
+    if (transformed.info.items.len > max_transformed_channels) return error.InvalidData;
 
     var tree: ?MaTree = null;
     if (header.use_global_tree) {
@@ -520,15 +521,16 @@ pub const ModularImage = struct {
         var sub = try self.prepareSubimage(allocator);
         defer sub.deinit(allocator);
 
-        var groups = Groups{
-            .lf_groups = try allocator.alloc(Subimage, num_lf_groups),
-            .pass_groups = try allocator.alloc([]Subimage, num_passes),
-        };
+        var groups = Groups{ .lf_groups = &.{}, .pass_groups = &.{} };
         errdefer groups.deinit(allocator);
-        for (groups.lf_groups) |*g| g.* = Subimage.empty(&self.header, self.tree, self.bit_depth);
+        const empty = Subimage.empty(&self.header, self.tree, self.bit_depth);
+        groups.lf_groups = try allocator.alloc(Subimage, num_lf_groups);
+        @memset(groups.lf_groups, empty);
+        groups.pass_groups = try allocator.alloc([]Subimage, num_passes);
+        @memset(groups.pass_groups, &.{});
         for (groups.pass_groups) |*pass| {
             pass.* = try allocator.alloc(Subimage, num_groups);
-            for (pass.*) |*g| g.* = Subimage.empty(&self.header, self.tree, self.bit_depth);
+            @memset(pass.*, empty);
         }
 
         // Everything from the first channel larger than a group on is
@@ -720,39 +722,13 @@ pub const Subimage = struct {
         defer reader.deinit(allocator);
         try reader.begin(br);
 
-        const trees = try allocator.alloc(?FlatTree, self.channel_info.items.len);
-        defer {
-            for (trees) |*t| if (t.*) |*tree| tree.deinit(allocator);
-            allocator.free(trees);
-        }
-        @memset(trees, null);
-        for (self.channel_info.items, 0..) |info, i| {
-            if (info.width == 0 or info.height == 0) continue;
-            var prev_count: u32 = 0;
-            for (self.channel_info.items[0..i]) |prev| {
-                if (info.sameShape(prev)) prev_count += 1;
-            }
-            trees[i] = try self.tree.flatten(allocator, @intCast(i), stream_index, prev_count);
-        }
-
         if (reader.rleMode()) |rle| {
-            var fast_lossless = true;
-            for (trees) |maybe_tree| {
-                const tree = maybe_tree orelse continue;
-                const node = tree.singleNode() orelse {
-                    fast_lossless = false;
-                    break;
-                };
-                if (node.predictor != .gradient or node.offset != 0 or node.multiplier != 1) {
-                    fast_lossless = false;
-                    break;
-                }
-            }
-            if (fast_lossless) {
+            if (try self.fastLosslessClusters(allocator, stream_index)) |clusters| {
+                defer allocator.free(clusters);
                 var rle_state = RleState{};
-                for (trees, self.grids.items) |maybe_tree, tg| {
-                    const tree = maybe_tree orelse continue;
-                    try decodeFastLossless(br, &reader, &rle_state, rle, tree.singleNode().?.cluster, tg.leader);
+                for (clusters, self.grids.items) |cluster, tg| {
+                    if (tg.leader.isEmpty()) continue;
+                    try decodeFastLossless(br, &reader, &rle_state, rle, cluster, tg.leader);
                 }
                 return;
             }
@@ -764,9 +740,11 @@ pub const Subimage = struct {
         var prev_grids: std.ArrayList(Grid) = .empty;
         defer prev_grids.deinit(allocator);
 
-        for (self.channel_info.items, trees, self.grids.items, 0..) |info, maybe_tree, tg, i| {
-            const tree = maybe_tree orelse continue;
+        for (self.channel_info.items, self.grids.items, 0..) |info, tg, i| {
             const target = tg.leader;
+            if (target.isEmpty()) continue;
+            var tree = try self.flattenTree(allocator, i, stream_index);
+            defer tree.deinit(allocator);
 
             if (tree.singleNode()) |node| {
                 try decodeSingleNode(allocator, br, &reader, dist_multiplier, &state, &self.header.wp_params, target, node);
@@ -781,7 +759,7 @@ pub const Subimage = struct {
                 var j = i;
                 while (j > 0 and prev_grids.items.len < tree.max_prev_channel_depth) {
                     j -= 1;
-                    if (info.sameShape(self.channel_info.items[j]) and trees[j] != null) {
+                    if (info.sameShape(self.channel_info.items[j])) {
                         try prev_grids.append(allocator, self.grids.items[j].leader);
                     }
                 }
@@ -791,6 +769,35 @@ pub const Subimage = struct {
             }
         }
         try reader.finalize();
+    }
+
+    /// The tree as channel `index` sees it. Caller owns the tree.
+    fn flattenTree(self: *const Subimage, allocator: std.mem.Allocator, index: usize, stream_index: u32) !FlatTree {
+        const info = self.channel_info.items[index];
+        var prev_count: u32 = 0;
+        for (self.channel_info.items[0..index]) |prev| {
+            if (info.sameShape(prev)) prev_count += 1;
+        }
+        return self.tree.flatten(allocator, @intCast(index), stream_index, prev_count);
+    }
+
+    /// The cluster of every channel when each has only the leaf of libjxl's
+    /// fast lossless mode, otherwise null. Caller owns the clusters.
+    fn fastLosslessClusters(self: *const Subimage, allocator: std.mem.Allocator, stream_index: u32) !?[]u8 {
+        const clusters = try allocator.alloc(u8, self.grids.items.len);
+        errdefer allocator.free(clusters);
+        for (clusters, self.grids.items, 0..) |*cluster, tg, i| {
+            if (tg.leader.isEmpty()) continue;
+            var tree = try self.flattenTree(allocator, i, stream_index);
+            defer tree.deinit(allocator);
+            const node = tree.singleNode();
+            if (node == null or node.?.predictor != .gradient or node.?.offset != 0 or node.?.multiplier != 1) {
+                allocator.free(clusters);
+                return null;
+            }
+            cluster.* = node.?.cluster;
+        }
+        return clusters;
     }
 };
 
@@ -888,8 +895,9 @@ const TreeLut = struct {
         while (stack.pop()) |range| {
             switch (tree.nodes[range.node]) {
                 .decision => |d| {
-                    try stack.append(allocator, .{ .begin = d.value, .end = range.end, .node = d.left });
-                    try stack.append(allocator, .{ .begin = range.begin, .end = d.value, .node = d.right });
+                    const split = std.math.clamp(d.value, range.begin, range.end);
+                    try stack.append(allocator, .{ .begin = split, .end = range.end, .node = d.left });
+                    try stack.append(allocator, .{ .begin = range.begin, .end = split, .node = d.right });
                 },
                 .leaf => |leaf| {
                     var v = range.begin + 1;

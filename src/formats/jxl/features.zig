@@ -91,11 +91,13 @@ pub const Patches = struct {
             if (ref_idx >= 4) return error.InvalidData;
             const x0 = try reader.read(allocator, br, 3);
             const y0 = try reader.read(allocator, br, 3);
-            const width = try reader.read(allocator, br, 2) + 1;
-            const height = try reader.read(allocator, br, 2) + 1;
-            const count = try reader.read(allocator, br, 7) + 1;
+            const width = std.math.add(u32, try reader.read(allocator, br, 2), 1) catch return error.InvalidData;
+            const height = std.math.add(u32, try reader.read(allocator, br, 2), 1) catch return error.InvalidData;
+            const count = std.math.add(u32, try reader.read(allocator, br, 7), 1) catch return error.InvalidData;
+            if (count > max_patches - total_patches) return error.InvalidData;
             total_patches += count;
-            if (total_patches > max_patches) return error.InvalidData;
+            // The blending of every channel of a patch takes memory too.
+            if (@as(u64, total_patches) * (num_extra + 1) > max_patches * 4) return error.InvalidData;
 
             const targets = try allocator.alloc(PatchTarget, count);
             var targets_built: usize = 0;
@@ -113,8 +115,8 @@ pub const Patches = struct {
                     x = std.math.add(i32, p[0], dx) catch return error.InvalidData;
                     y = std.math.add(i32, p[1], dy) catch return error.InvalidData;
                 } else {
-                    x = @intCast(try reader.read(allocator, br, 4));
-                    y = @intCast(try reader.read(allocator, br, 4));
+                    x = std.math.cast(i32, try reader.read(allocator, br, 4)) orelse return error.InvalidData;
+                    y = std.math.cast(i32, try reader.read(allocator, br, 4)) orelse return error.InvalidData;
                 }
                 prev = .{ x, y };
                 const blending = try allocator.alloc(PatchBlending, num_extra + 1);
@@ -304,14 +306,15 @@ fn upsampledPoints(allocator: std.mem.Allocator, points: []const [2]i64) ![]Poin
     return out.toOwnedSlice(allocator);
 }
 
-/// Resamples the curve into arcs of unit length.
-fn splineArcs(allocator: std.mem.Allocator, upsampled: []const Point) ![]SplineArc {
+/// Resamples the curve into arcs of unit length, `max_arcs` at most.
+fn splineArcs(allocator: std.mem.Allocator, upsampled: []const Point, max_arcs: usize) ![]SplineArc {
     var out: std.ArrayList(SplineArc) = .empty;
     errdefer out.deinit(allocator);
     var current = upsampled[0];
     var next_idx: usize = 0;
     try out.append(allocator, .{ .point = current, .length = 1.0 });
     while (next_idx < upsampled.len) {
+        if (out.items.len > max_arcs) return error.InvalidData;
         var prev = current;
         var arclength: f32 = 0;
         while (true) {
@@ -356,6 +359,11 @@ fn erf(x: f32) f32 {
     return if (x < 0.0) -result else result;
 }
 
+/// The row or column that `position` falls into, kept within `0..len`.
+fn clampSample(position: f32, len: usize) usize {
+    return @intFromFloat(std.math.clamp(@floor(position), 0.0, @as(f32, @floatFromInt(len))));
+}
+
 /// Draws the splines onto the XYB colour planes of the frame.
 pub fn renderSplines(allocator: std.mem.Allocator, planes: [3]*FloatPlane, splines: *const Splines, base_correlation: [2]f32) !void {
     const channel_weights = [4]f32{ 0.0042, 0.075, 0.07, 0.3333 };
@@ -363,6 +371,13 @@ pub fn renderSplines(allocator: std.mem.Allocator, planes: [3]*FloatPlane, splin
     const inverted_qa: f32 = if (quant_adjust >= 0.0) 1.0 / (1.0 + quant_adjust / 8.0) else 1.0 - quant_adjust / 8.0;
     const width = planes[0].width;
     const height = planes[0].height;
+
+    // The area that level 5 of the specification allows splines to have, as
+    // it estimates it: an arc counts for 32 samples or more, and covers up to
+    // about seven times its estimate.
+    const area_limit = 8 * width * height + (1 << 25);
+    var arcs_left = area_limit / 32;
+    var samples_left = area_limit * 8;
 
     for (splines.splines) |*quant| {
         var xyb_dct: [3][32]f32 = undefined;
@@ -378,8 +393,9 @@ pub fn renderSplines(allocator: std.mem.Allocator, planes: [3]*FloatPlane, splin
 
         const upsampled = try upsampledPoints(allocator, quant.points);
         defer allocator.free(upsampled);
-        const arcs = try splineArcs(allocator, upsampled);
+        const arcs = try splineArcs(allocator, upsampled, arcs_left);
         defer allocator.free(arcs);
+        arcs_left -|= arcs.len;
 
         const arclength = @as(f32, @floatFromInt(arcs.len)) - 2.0 + arcs[arcs.len - 1].length;
         for (arcs, 0..) |arc, i| {
@@ -395,11 +411,14 @@ pub fn renderSplines(allocator: std.mem.Allocator, planes: [3]*FloatPlane, splin
             const max_color = @max(0.01, @max(values[0], @max(values[1], values[2])));
             const max_distance = @sqrt(2.0 * (@log(10.0) * 3.0 + max_color)) * @abs(sigma);
 
-            const xbegin: i32 = @max(0, @as(i32, @intFromFloat(@floor(arc.point.x - max_distance + 0.5))));
-            const xend: i32 = @min(@as(i32, @intCast(width)), @as(i32, @intFromFloat(@floor(arc.point.x + max_distance + 1.5))));
-            const ybegin: i32 = @max(0, @as(i32, @intFromFloat(@floor(arc.point.y - max_distance + 0.5))));
-            const yend: i32 = @min(@as(i32, @intCast(height)), @as(i32, @intFromFloat(@floor(arc.point.y + max_distance + 1.5))));
+            const xbegin = clampSample(arc.point.x - max_distance + 0.5, width);
+            const xend = clampSample(arc.point.x + max_distance + 1.5, width);
+            const ybegin = clampSample(arc.point.y - max_distance + 0.5, height);
+            const yend = clampSample(arc.point.y + max_distance + 1.5, height);
             if (xbegin >= xend or ybegin >= yend) continue;
+            const samples = (xend - xbegin) * (yend - ybegin);
+            if (samples > samples_left) return error.InvalidData;
+            samples_left -= samples;
 
             const sqrt_0125: f32 = 0.353_553_38;
             var y = ybegin;
@@ -411,7 +430,7 @@ pub fn renderSplines(allocator: std.mem.Allocator, planes: [3]*FloatPlane, splin
                     const distance = @sqrt(dx * dx + dy * dy);
                     const factor = erf((0.5 * distance + sqrt_0125) * inv_sigma) - erf((0.5 * distance - sqrt_0125) * inv_sigma);
                     for (planes, values) |plane, value| {
-                        plane.row(@intCast(y))[@intCast(x)] += 0.25 * value * sigma * factor * factor;
+                        plane.row(y)[x] += 0.25 * value * sigma * factor * factor;
                     }
                 }
             }
@@ -557,9 +576,9 @@ pub fn renderNoise(allocator: std.mem.Allocator, planes: [3]*FloatPlane, params:
             const in_y = row_y[x] - row_x[x];
             const scaled_x = @max(0.0, in_x * 3.0);
             const scaled_y = @max(0.0, in_y * 3.0);
-            const ix: usize = @min(@as(usize, @intFromFloat(scaled_x)), 7);
+            const ix: usize = @intFromFloat(@min(scaled_x, 7.0));
             const fx = scaled_x - @as(f32, @floatFromInt(ix));
-            const iy: usize = @min(@as(usize, @intFromFloat(scaled_y)), 7);
+            const iy: usize = @intFromFloat(@min(scaled_y, 7.0));
             const fy = scaled_y - @as(f32, @floatFromInt(iy));
             const sx = (lut[ix + 1] - lut[ix]) * fx + lut[ix];
             const sy = (lut[iy + 1] - lut[iy]) * fy + lut[iy];
@@ -586,7 +605,7 @@ test "spline arcs cover the curve" {
     const up = try upsampledPoints(std.testing.allocator, &points);
     defer std.testing.allocator.free(up);
     try std.testing.expectEqual(@as(usize, 17), up.len);
-    const arcs = try splineArcs(std.testing.allocator, up);
+    const arcs = try splineArcs(std.testing.allocator, up, 100);
     defer std.testing.allocator.free(arcs);
     try std.testing.expect(arcs.len >= 10);
     try std.testing.expectApproxEqAbs(@as(f32, 10.0), arcs[arcs.len - 1].point.x, 1e-3);

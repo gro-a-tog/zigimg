@@ -220,7 +220,9 @@ pub const Palette = struct {
         // Positions whose sample is a delta relative to the prediction.
         var need_delta: std.ArrayList([2]u32) = .empty;
         defer need_delta.deinit(allocator);
-        const max_value: i32 = (@as(i32, 1) << @intCast(@min(bit_depth, 30))) - 1;
+        // The implicit colours have at most 24 bits, as in libjxl.
+        const color_depth = @min(bit_depth, 24);
+        const max_value: i32 = (@as(i32, 1) << @intCast(color_depth)) - 1;
         for (0..height) |y| {
             for (0..width) |x| {
                 const index = index_grid.get(x, y);
@@ -233,7 +235,7 @@ pub const Palette = struct {
                     if (idx < 64) {
                         for (targets, 0..) |target, c| {
                             const shift: u5 = @intCast(2 * @min(c, 15));
-                            const value = @divTrunc(@rem(idx >> shift, 4) * max_value, 4) + (@as(i32, 1) << @intCast(bit_depth -| 3));
+                            const value = @divTrunc(@rem(idx >> shift, 4) * max_value, 4) + (@as(i32, 1) << @intCast(color_depth -| 3));
                             target.set(x, y, value);
                         }
                     } else {
@@ -252,7 +254,7 @@ pub const Palette = struct {
                         const i: usize = @intCast(@rem(-(index + 1), 143));
                         var value: i32 = delta_palette[(i + 1) >> 1][c];
                         if (i & 1 == 0) value = -value;
-                        if (bit_depth > 8) value <<= @intCast(@min(bit_depth, 24) - 8);
+                        if (color_depth > 8) value <<= @intCast(color_depth - 8);
                         target.set(x, y, value);
                     }
                 }
@@ -600,6 +602,7 @@ pub const Squeeze = struct {
                 try channels.info.appendSlice(allocator, residu_channels.items);
                 if (grids) |g| try g.appendSlice(allocator, residu_grids.items);
             }
+            if (channels.info.items.len > modular.max_transformed_channels) return error.InvalidData;
         }
     }
 

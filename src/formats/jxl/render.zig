@@ -155,8 +155,20 @@ inline fn toU16(v: f32) u16 {
     return @intFromFloat(std.math.clamp(v * 65535.0 + 0.5, 0.0, 65535.0));
 }
 
-/// Builds the image pixels from a float frame, choosing the pixel format
-/// from the image bit depth and the presence of an alpha channel.
+/// The pixel format that holds the frames of an image, by its bit depth, the
+/// number of its colour channels and whether it has an alpha channel.
+pub fn pixelFormat(metadata: *const headers.ImageMetadata, num_color: usize, has_alpha: bool) PixelFormat {
+    const gray = num_color == 1;
+    if (metadata.bit_depth.isFloat()) return .float32;
+    if (metadata.bit_depth.bitsPerSample() <= 8) {
+        if (gray) return if (has_alpha) .grayscale8Alpha else .grayscale8;
+        return if (has_alpha) .rgba32 else .rgb24;
+    }
+    if (gray) return if (has_alpha) .grayscale16Alpha else .grayscale16;
+    return if (has_alpha) .rgba64 else .rgb48;
+}
+
+/// Builds the image pixels from a float frame, in `pixelFormat`.
 pub fn frameToImage(
     allocator: std.mem.Allocator,
     image_header: *const headers.ImageHeader,
@@ -176,13 +188,7 @@ pub fn frameToImage(
     const out_width = oriented[0];
     const out_height = oriented[1];
 
-    const format: PixelFormat = if (metadata.bit_depth.isFloat())
-        .float32
-    else if (metadata.bit_depth.bitsPerSample() <= 8)
-        (if (gray) (if (alpha_plane != null) PixelFormat.grayscale8Alpha else PixelFormat.grayscale8) else (if (alpha_plane != null) PixelFormat.rgba32 else PixelFormat.rgb24))
-    else
-        (if (gray) (if (alpha_plane != null) PixelFormat.grayscale16Alpha else PixelFormat.grayscale16) else (if (alpha_plane != null) PixelFormat.rgba64 else PixelFormat.rgb48));
-
+    const format = pixelFormat(metadata, num_color, alpha_plane != null);
     var pixels = try color.PixelStorage.init(allocator, format, out_width * out_height);
     errdefer pixels.deinit(allocator);
 
@@ -357,9 +363,10 @@ fn applyRestorationFilters(allocator: std.mem.Allocator, par: parallel.Parallel,
     if (!filter.gab.enabled and !filter.epf.enabled()) return;
     const original_channels = planes.items.len;
     while (planes.items.len < 3) {
+        try planes.ensureUnusedCapacity(allocator, 1);
         const copy = try FloatPlane.initUndefined(allocator, planes.items[0].width, planes.items[0].height);
         @memcpy(copy.data, planes.items[0].data);
-        try planes.append(allocator, copy);
+        planes.appendAssumeCapacity(copy);
     }
     const sigmas = filters.SigmaSource{
         .grids = filter_input.sigma_grids,

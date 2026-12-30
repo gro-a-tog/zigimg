@@ -305,9 +305,9 @@ test "JPEG XL: threaded decoding matches serial decoding" {
 // Robustness
 
 /// Decoding damaged data may fail with any error, but must neither crash
-/// nor leak. A small pixel limit keeps damaged headers from claiming memory.
+/// nor leak. A small limit keeps damaged headers from claiming memory.
 fn expectRobust(data: []const u8) !void {
-    var decoder = jxl.Decoder.init(helpers.zigimg_test_allocator, data, .{ .max_pixels = 1 << 22 }) catch return;
+    var decoder = jxl.Decoder.init(helpers.zigimg_test_allocator, data, .{ .max_samples = 1 << 24 }) catch return;
     defer decoder.deinit();
     var image = decoder.decode() catch return;
     image.deinit(helpers.zigimg_test_allocator);
@@ -348,4 +348,46 @@ test "JPEG XL: truncated and corrupted files are rejected without crashing" {
             try expectRobust(copy);
         }
     }
+}
+
+test "JPEG XL: nothing leaks when an allocation fails" {
+    // Between them a palette, floats, a converted JPEG, patches, every filter,
+    // upsampling and frames that build on others
+    try helpers.readWithoutMemory(lossless_rgb_32x32);
+    try helpers.readWithoutMemory(lossless_float_32x32);
+    try helpers.readWithoutMemory(jpeg_16x8);
+    try helpers.readWithoutMemory(animation_2x2);
+    try helpers.readWithoutMemory(@embedFile("../fixtures/jxl/lossless_palette_32x32.jxl"));
+    try helpers.readWithoutMemory(@embedFile("../fixtures/jxl/lossy_dots_64x48.jxl"));
+    try helpers.readWithoutMemory(@embedFile("../fixtures/jxl/lossy_epf3_64x48.jxl"));
+    try helpers.readWithoutMemory(@embedFile("../fixtures/jxl/lossy_resampling4_64x48.jxl"));
+}
+
+test "JPEG XL: the limit counts the samples of every channel" {
+    const gpa = helpers.zigimg_test_allocator;
+    const sample_count = 32 * 32 * 3;
+    var decoder = try jxl.Decoder.init(gpa, lossless_rgb_32x32, .{ .max_samples = sample_count });
+    defer decoder.deinit();
+    var image = try decoder.decode();
+    image.deinit(gpa);
+    try std.testing.expectError(error.ImageTooBig, jxl.Decoder.init(gpa, lossless_rgb_32x32, .{ .max_samples = sample_count - 1 }));
+}
+
+test "JPEG XL: frames come one at a time" {
+    const gpa = helpers.zigimg_test_allocator;
+    var decoder = try openDecoder(animation_2x2);
+    defer decoder.deinit();
+    const frames = try decoder.decodeFrames();
+    defer decoder.freeFrames(frames);
+
+    var iterator = try decoder.iterateFrames();
+    defer iterator.deinit();
+    for (frames) |*expected| {
+        var frame = (try iterator.next()).?;
+        defer frame.deinit(gpa);
+        try helpers.expectEq(frame.width, expected.width);
+        try helpers.expectEq(frame.height, expected.height);
+        try helpers.expectEq(frame.duration, expected.duration);
+    }
+    try std.testing.expect(try iterator.next() == null);
 }

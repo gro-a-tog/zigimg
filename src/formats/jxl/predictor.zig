@@ -343,8 +343,8 @@ pub fn Properties(comptime edge: bool) type {
                 0, 1 => 0,
                 2 => @intCast(s.y),
                 3 => @intCast(s.x),
-                4 => @intCast(@abs(s.n)),
-                5 => @intCast(@abs(s.w)),
+                4 => @bitCast(@abs(s.n)),
+                5 => @bitCast(@abs(s.w)),
                 6 => s.n,
                 7 => s.w,
                 8 => s.w -% s.prev_grad,
@@ -368,7 +368,7 @@ pub fn Properties(comptime edge: bool) type {
             const y: usize = self.state.y;
 
             const c = prev.get(x, y);
-            if (prop_idx == 0) return @intCast(@abs(c));
+            if (prop_idx == 0) return @bitCast(@abs(c));
             if (prop_idx == 1) return c;
 
             const g: i32 = if (x == 0 and y == 0)
@@ -379,7 +379,7 @@ pub fn Properties(comptime edge: bool) type {
                 prev.get(x - 1, 0)
             else
                 gradClamped(prev.get(x, y - 1), prev.get(x - 1, y), prev.get(x - 1, y - 1));
-            if (prop_idx == 2) return @intCast(@abs(@as(i64, c) - g));
+            if (prop_idx == 2) return @bitCast(@as(u32, @truncate(@abs(@as(i64, c) - g))));
             return c -% g;
         }
 
@@ -407,7 +407,7 @@ pub fn Properties(comptime edge: bool) type {
                     const ww: i64 = s.ww(edge);
                     const nee: i64 = s.nee(edge);
                     const ne: i64 = s.ne(edge);
-                    break :blk @intCast(@divTrunc(6 * n - 2 * nn + 7 * w + ww + nee + 3 * ne + 8, 16));
+                    break :blk @truncate(@divTrunc(6 * n - 2 * nn + 7 * w + ww + nee + 3 * ne + 8, 16));
                 },
             };
         }

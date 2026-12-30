@@ -196,11 +196,13 @@ const PrefixCode = struct {
         var toplevel: std.ArrayList(Entry) = .empty;
         errdefer toplevel.deinit(allocator);
         try appendReversed(allocator, &toplevel, entries);
+        const second_level_entries = try second_level.toOwnedSlice(allocator);
+        errdefer allocator.free(second_level_entries);
         return .{
             .toplevel_bits = toplevel_bits,
             .toplevel_mask = (@as(u32, 1) << @intCast(toplevel_bits)) - 1,
             .toplevel = try toplevel.toOwnedSlice(allocator),
-            .second_level = try second_level.toOwnedSlice(allocator),
+            .second_level = second_level_entries,
         };
     }
 
@@ -953,8 +955,8 @@ pub const SymbolReader = struct {
                 if (dist_multiplier != 0) {
                     if (distance < special_distances.len) {
                         const special = special_distances[distance];
-                        const d = @as(i32, special[0]) + @as(i32, @intCast(dist_multiplier)) * @as(i32, special[1]);
-                        distance = @intCast(@max(d - 1, 0));
+                        const d = @as(i64, special[0]) + @as(i64, dist_multiplier) * special[1];
+                        distance = std.math.lossyCast(u32, d - 1);
                     } else {
                         distance -= special_distances.len;
                     }
@@ -994,7 +996,8 @@ pub const SymbolReader = struct {
     pub inline fn readRle(self: *SymbolReader, br: *BitReader, cluster: u8, mode: RleMode) !RleToken {
         const token = try self.readSymbol(br, cluster);
         if (token >= mode.min_symbol) {
-            return .{ .repeat = try mode.length_config.readValue(br, token - mode.min_symbol) + mode.min_length };
+            const length = try mode.length_config.readValue(br, token - mode.min_symbol);
+            return .{ .repeat = std.math.add(u32, length, mode.min_length) catch return error.InvalidData };
         }
         return .{ .value = try self.histograms.configs[cluster].readValue(br, token) };
     }
