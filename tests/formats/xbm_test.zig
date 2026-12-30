@@ -105,17 +105,22 @@ test "XBM: decode 4x4 pattern" {
     try helpers.expectEq(the_xbm.width, 4);
     try helpers.expectEq(the_xbm.height, 4);
 
-    // Check that pixels match the pattern (LSB-first):
-    // Based on test failure, the actual pattern is:
+    // Each row has a byte of its own, whose upper half is padding:
     // Row 1: 1111 (0x0F)
-    // Row 2: 0000 (0x0F)
-    // Row 3: 1111 (0xF0)
+    // Row 2: 1111 (0x0F)
+    // Row 3: 0000 (0xF0)
     // Row 4: 0000 (0xF0)
     const expected_pixels = [_]u1{
         1, 1, 1, 1, // Row 1
-        0, 0, 0, 0, // Row 2
-        1, 1, 1, 1, // Row 3
+        1, 1, 1, 1, // Row 2
+        0, 0, 0, 0, // Row 3
         0, 0, 0, 0, // Row 4
     };
     try helpers.expectEqSlice(u1, pixels.indexed1.indices, &expected_pixels);
+}
+
+test "XBM: small pictures read whole, damaged and without memory" {
+    try helpers.expectSmall(&.{
+        .{ "bilevel.xbm", "bilevel" },
+    });
 }

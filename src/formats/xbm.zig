@@ -133,7 +133,7 @@ pub const XBM = struct {
         self.hotspot_x = hotspot_x;
         self.hotspot_y = hotspot_y;
 
-        const pixel_count: usize = @as(usize, self.width) * @as(usize, self.height);
+        const pixel_count = try Image.countPixels(self.width, self.height, .indexed1, 1);
         var pixels = try color.PixelStorage.init(allocator, .indexed1, pixel_count);
         errdefer pixels.deinit(allocator);
 
@@ -145,7 +145,9 @@ pub const XBM = struct {
         var byte_list = std.array_list.Managed(u8).init(allocator);
         defer byte_list.deinit();
 
-        const expected_bytes = (pixel_count + 7) / 8;
+        // Each row starts with a byte of its own
+        const row_size = (@as(usize, self.width) + 7) / 8;
+        const expected_bytes = row_size * self.height;
         try byte_list.ensureTotalCapacity(expected_bytes);
 
         if (have_first_pixel_line) {
@@ -163,13 +165,11 @@ pub const XBM = struct {
 
         //  --- Decode bits into pixel indices ---
         //  XBM stores pixels LSB-first: the least-significant bit of the byte is the left-most pixel.
-        const bytes_slice = byte_list.items;
-        var idx: usize = 0;
-        while (idx < pixel_count) : (idx += 1) {
-            const byte_val = bytes_slice[idx / 8];
-            const bit_pos: u3 = @intCast(idx & 7); // LSB -> leftmost
-            const bit: u1 = @intCast((byte_val >> bit_pos) & 1);
-            pixels.indexed1.indices[idx] = bit;
+        for (0..self.height) |y| {
+            const row = byte_list.items[y * row_size ..][0..row_size];
+            for (pixels.indexed1.indices[y * self.width ..][0..self.width], 0..) |*index, x| {
+                index.* = @truncate(row[x / 8] >> @intCast(x % 8)); // LSB -> leftmost
+            }
         }
 
         return pixels;
