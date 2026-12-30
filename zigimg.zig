@@ -45,6 +45,7 @@ test {
     _ = @import("tests/formats/farbfeld_test.zig");
     _ = @import("tests/formats/xbm_test.zig");
     _ = @import("tests/image_editor_test.zig");
+    _ = @import("tests/image_limit_test.zig");
     _ = @import("tests/image_test.zig");
     _ = @import("tests/math_test.zig");
     _ = @import("tests/octree_quantizer_test.zig");
