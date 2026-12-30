@@ -191,3 +191,14 @@ test "Sun-Raster bgr24 rle compressed" {
         try helpers.expectEq(pixels.bgr24[index].to.u32Rgb(), hex_color);
     }
 }
+
+test "Sun raster: small pictures read whole, damaged and without memory" {
+    try helpers.expectSmall(&.{
+        .{ "bilevel.ras", "bilevel" },
+        .{ "bilevel_rle.ras", "bilevel" },
+        .{ "palette.ras", "palette" },
+        .{ "palette_rle.ras", "palette" },
+        .{ "rgb.ras", "rgb" },
+        .{ "rgb_rle.ras", "rgb" },
+    });
+}

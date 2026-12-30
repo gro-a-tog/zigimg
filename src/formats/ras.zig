@@ -18,12 +18,14 @@ pub const Type = enum(u32) {
     tiff = 0x0004,
     iff = 0x0005,
     experimental = 0xffff,
+    _,
 };
 
 pub const ColorMapType = enum(u32) {
     no_color_map = 0x0,
     rgb_color_map = 0x0001,
     raw_color_map = 0x0002,
+    _,
 };
 
 const Header = extern struct {
@@ -141,6 +143,7 @@ pub const RAS = struct {
         switch (header.color_map_type) {
             .rgb_color_map => {
                 const colors = header.color_map_length / 3;
+                if (colors > self.palette.storage.len) return Image.ReadError.InvalidData;
                 self.palette.resize(colors);
                 const palette = self.palette.data;
                 const buffer: []u8 = try allocator.alloc(u8, header.color_map_length);
@@ -173,26 +176,18 @@ pub const RAS = struct {
         const image_width = self.width();
         const image_height = self.height();
 
-        if (self.header.color_map_type != .no_color_map and self.header.color_map_length > 0) {
+        if (self.header.color_map_length > 0) {
             try self.readPalette(allocator, reader);
         }
 
-        var pixels = try color.PixelStorage.init(allocator, pixel_format, image_width * image_height);
+        const pixel_count = try Image.countPixels(image_width, image_height, pixel_format, 1);
+        var pixels = try color.PixelStorage.init(allocator, pixel_format, pixel_count);
         errdefer pixels.deinit(allocator);
 
-        const pixel_size = @max(1, (self.header.depth / 8));
-        // calc line size, adding padding byte so that scanline
-        // is multiple of 16 bits
-        const line_size = calc_line_width: {
-            if (self.header.depth == 1) {
-                const bytes_needed = (std.math.divCeil(usize, image_width, 8) catch 0);
-                // add padding if needed to make line width multiple of 16
-                break :calc_line_width bytes_needed + (bytes_needed & 1);
-            }
-            break :calc_line_width image_width;
-        };
-        const buffer_size = line_size * image_height * pixel_size;
-        const buffer: []u8 = try allocator.alloc(u8, buffer_size);
+        // A line is a multiple of 16 bits.
+        const row_size = (image_width * self.header.depth + 7) / 8;
+        const line_size = row_size + (row_size & 1);
+        const buffer: []u8 = try allocator.alloc(u8, line_size * image_height);
         defer allocator.free(buffer);
 
         try self.uncompressBitmap(reader, buffer);
@@ -208,37 +203,32 @@ pub const RAS = struct {
                     }
                 }
             },
-            .grayscale8 => {
-                const pixel_array = pixels.asBytes();
-                @memcpy(pixel_array[0..], buffer[0..]);
-            },
             .indexed8 => |*storage| {
-                @memcpy(storage.indices[0..], buffer[0..storage.indices.len]);
+                for (0..image_height) |y| {
+                    const line = buffer[y * line_size ..][0..row_size];
+                    const row = storage.indices[y * image_width ..][0..image_width];
+                    if (self.header.depth == 8) {
+                        @memcpy(row, line);
+                    } else for (row, 0..) |*index, x| {
+                        index.* = (line[x / 8] >> @intCast(7 - x % 8)) & 1;
+                    }
+                }
                 storage.resizePalette(self.palette.data.len);
-                for (0..self.palette.data.len) |index| {
-                    const palette = storage.palette;
-                    palette[index] = self.palette.data[index];
+                @memcpy(storage.palette, self.palette.data);
+            },
+            .grayscale8, .rgb24, .bgr24 => {
+                const pixel_array = pixels.asBytes();
+                for (0..image_height) |y| {
+                    @memcpy(pixel_array[y * row_size ..][0..row_size], buffer[y * line_size ..][0..row_size]);
                 }
             },
-            .rgb24, .bgr24 => {
-                const pixel_array = pixels.asBytes();
-                @memcpy(pixel_array[0..], buffer[0..]);
-            },
-            .rgba32 => |*storage| {
-                if (self.header.type == .rgb) {
-                    for (0..image_height) |y| {
-                        for (0..image_width) |x| {
-                            const offset = y * image_width + x;
-                            storage.*[offset] = color.Rgba32.from.rgb(buffer[offset * pixel_size + 1], buffer[offset * pixel_size + 2], buffer[offset * pixel_size + 3]);
-                        }
-                    }
-                } else {
-                    for (0..image_height) |y| {
-                        for (0..image_width) |x| {
-                            const offset = y * image_width + x;
-                            storage.*[offset] = color.Rgba32.from.rgb(buffer[offset * pixel_size + 3], buffer[offset * pixel_size + 2], buffer[offset * pixel_size + 1]);
-                        }
-                    }
+            .rgba32 => |storage| {
+                for (storage, 0..) |*pixel, index| {
+                    const bytes = buffer[index * 4 ..][0..4];
+                    pixel.* = if (self.header.type == .rgb)
+                        color.Rgba32.from.rgb(bytes[1], bytes[2], bytes[3])
+                    else
+                        color.Rgba32.from.rgb(bytes[3], bytes[2], bytes[1]);
                 }
             },
             else => return Image.Error.Unsupported,
