@@ -17,8 +17,12 @@ upstream commit 65aaed2 with these changes. It is tested with Zig
   `tRNS` chunk longer than the palette is skipped instead of overflowing it.
 - **JPEG fixes.** Every pixel equals libjpeg-turbo's, colors of half the size
   included. Progressive files whose components have several blocks in an MCU
-  decode, and so do restart intervals of any length. A damaged file is refused
-  and no longer crashes the program.
+  decode, and so do restart intervals of any length.
+- **Damaged files.** A damaged file of any format is refused, or drawn as far as
+  it is whole. It no longer crashes the program, leaks memory or shows memory
+  that nobody wrote. A picture of more than a gibibyte is `error.ImageTooBig`,
+  and `Image.fromMemoryOptions` can still read the first frames of an animation
+  that is too big as a whole.
 
 The JPEG XL, WebP and PNG sections below give the details.
 
@@ -141,7 +145,7 @@ zig build test
 * Supports multi-frame images: blending with reference frames, cropped frames and animations (`Image.Animation`, first frame shared with `pixels`)
 * XYB images are converted to the signalled colour encoding (sRGB, BT.709, gamma, PQ, HLG, DCI, custom primaries and white points) or to linear sRGB when the encoding is only given by an ICC profile that cannot be expressed as one, like djxl; `Options.xyb_output` overrides the target
 * Integer samples are decoded to 8-bit (RGB24/RGBA32/grayscale) or 16-bit (RGB48/RGBA64/grayscale16) pixels, float samples to `float32`; the EXIF orientation is applied
-* Spot colour extra channels are mixed into the colour channels; other extra channels, the ICC profile and the colour encoding are exposed by `formats.jxl.Decoder`, which also returns every frame as float planes (`decodeFrames`)
+* Spot colour extra channels are mixed into the colour channels; other extra channels, the ICC profile and the colour encoding are exposed by `formats.jxl.Decoder`, which also returns every frame as float planes, all at once (`decodeFrames`) or one at a time (`iterateFrames`). `Options.max_samples` bounds the size of a picture
 * Decoding runs concurrently over the groups, filter rows and colour conversion when `formats.jxl.Options.io` is set (`std.Io.Threaded`), through `formats.jxl.default_options` for the `Image` API
 * Passes all 40 cases of the JPEG XL conformance suite (libjxl/conformance) within their tolerances; `zig build bench -Doptimize=ReleaseFast [-Dthreads=N] [-Dfiles=a.jxl,b.jxl]` reports decoding throughput
 * JPEG reconstruction (`jbrd` boxes), progressive display of partial data and encoding are not supported

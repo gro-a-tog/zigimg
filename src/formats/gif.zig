@@ -646,6 +646,13 @@ pub const GIF = struct {
                 return;
             }
 
+            // The canvas grows to hold the first image, as in every browser
+            if (context.pixel_count == 0) {
+                const descriptor = sub_image.image_descriptor;
+                self.header.width = @max(self.header.width, descriptor.left_position +| descriptor.width);
+                self.header.height = @max(self.header.height, descriptor.top_position +| descriptor.height);
+            }
+
             const local_color_table_size = @as(usize, 1) << (@as(COLOR_TABLE_SHIFT_TYPE, @intCast(sub_image.image_descriptor.flags.local_color_table_size)) + 1);
 
             sub_image.local_color_table.resize(local_color_table_size);

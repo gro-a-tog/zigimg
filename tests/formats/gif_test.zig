@@ -1163,13 +1163,25 @@ test "Refuse a GIF of more memory than its limit" {
     try std.testing.expectError(error.InvalidData, zigimg.Image.fromMemory(gpa, canvas ++ "\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x0c\x02\x44\x01\x00\x3b"));
 }
 
-test "a picture of a GIF ends where the canvas does" {
+test "the canvas of a GIF grows to hold its first picture and cuts off the others" {
     const gpa = std.testing.allocator;
     const canvas = "GIF89a\x02\x00\x02\x00\x81\x00\x00" ++ "\x00\x00\x00\xff\x00\x00\x00\xff\x00\x00\x00\xff";
     // Three pixels, 1, 2 and 3, from the right column on
-    var image = try zigimg.Image.fromMemory(gpa, canvas ++ "\x2c\x01\x00\x00\x00\x03\x00\x01\x00\x00\x02\x03\x0c\xc5\x15\x00\x3b");
-    defer image.deinit(gpa);
-    try std.testing.expectEqualSlices(u2, &.{ 0, 1, 0, 0 }, image.pixels.indexed2.indices);
+    const picture = "\x2c\x01\x00\x00\x00\x03\x00\x01\x00\x00\x02\x03\x0c\xc5\x15\x00";
+    // The pixels 3 and 2 in the upper row
+    const inside = "\x2c\x00\x00\x00\x00\x02\x00\x01\x00\x00\x02\x02\x9c\x0a\x00";
+    const cases = [_]struct { []const u8, usize, []const u2 }{
+        .{ canvas ++ picture ++ "\x3b", 4, &.{ 0, 1, 2, 3, 0, 0, 0, 0 } },
+        .{ canvas ++ inside ++ picture ++ "\x3b", 2, &.{ 3, 1, 0, 0 } },
+    };
+    for (cases) |case| {
+        const file, const width, const expected = case;
+        var image = try zigimg.Image.fromMemory(gpa, file);
+        defer image.deinit(gpa);
+        try std.testing.expectEqual(width, image.width);
+        try std.testing.expectEqual(2, image.height);
+        try std.testing.expectEqualSlices(u2, expected, image.pixels.indexed2.indices);
+    }
 }
 
 test "an interlaced picture of a GIF that is shorter than the canvas" {
