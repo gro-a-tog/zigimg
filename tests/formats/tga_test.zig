@@ -1524,3 +1524,16 @@ test "Write compressed Rgba32 to TGA" {
         try helpers.expectEq(pixels.bgra32[index].a, source_image.pixels.rgba32[index].a);
     }
 }
+
+test "TGA: small pictures read whole, damaged and without memory" {
+    try helpers.expectSmall(&.{
+        .{ "gray.tga", "gray" },
+        .{ "gray_rle.tga", "gray" },
+        .{ "palette.tga", "palette" },
+        .{ "palette_rle.tga", "palette" },
+        .{ "rgb.tga", "rgb" },
+        .{ "rgb_rle.tga", "rgb" },
+        .{ "rgba.tga", "rgba" },
+        .{ "rgba_rle.tga", "rgba" },
+    });
+}

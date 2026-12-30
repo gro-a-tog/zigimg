@@ -106,6 +106,7 @@ pub const TGAAttributeType = enum(u8) {
     undefined_alpha_retained = 2,
     useful_alpha_channel = 3,
     premultipled_alpha = 4,
+    _,
 };
 
 pub const TGAExtension = extern struct {
@@ -154,29 +155,24 @@ const RLEPacketHeader = bitpack struct {
 const TargaRLEDecoder = struct {
     source_reader: *std.Io.Reader,
 
-    allocator: std.mem.Allocator,
     bytes_per_pixel: usize,
 
-    state: State = .read_header,
-    repeat_count: usize = 0,
-    repeat_data: []u8 = undefined,
-    wrote_repeat_data: usize = 0,
+    packet_type: RLEPacketType = .raw,
+    /// How many bytes of the current packet are not handed out yet.
+    remaining: usize = 0,
+    repeat_data: [4]u8 = undefined,
+    repeat_offset: usize = 0,
 
     reader: std.Io.Reader,
-
-    const State = enum {
-        read_header,
-        repeated,
-        raw,
-    };
 
     const vtable: std.Io.Reader.VTable = .{
         .stream = stream,
     };
 
-    pub fn init(allocator: std.mem.Allocator, source_reader: *std.Io.Reader, bytes_per_pixels: usize, decompress_buffer: []u8) !TargaRLEDecoder {
-        var result = TargaRLEDecoder{
-            .allocator = allocator,
+    /// Asserts that a pixel takes four bytes at most.
+    pub fn init(source_reader: *std.Io.Reader, bytes_per_pixels: usize, decompress_buffer: []u8) TargaRLEDecoder {
+        std.debug.assert(bytes_per_pixels <= 4);
+        return .{
             .source_reader = source_reader,
             .bytes_per_pixel = bytes_per_pixels,
             .reader = .{
@@ -186,107 +182,38 @@ const TargaRLEDecoder = struct {
                 .end = 0,
             },
         };
-
-        result.repeat_data = try allocator.alloc(u8, bytes_per_pixels);
-        return result;
-    }
-
-    pub fn deinit(self: TargaRLEDecoder) void {
-        self.allocator.free(self.repeat_data);
     }
 
     // Reader interface
     fn stream(reader: *std.Io.Reader, writer: *std.Io.Writer, limit: std.Io.Limit) std.Io.Reader.StreamError!usize {
         const self: *TargaRLEDecoder = @alignCast(@fieldParentPtr("reader", reader));
 
-        var remaining: usize = @backingInt(limit);
-
-        state_machine: switch (self.state) {
-            .read_header => {
-                const packet_header = try self.source_reader.takeStruct(RLEPacketHeader, .little);
-
-                switch (packet_header.packet_type) {
-                    .repeated => {
-                        self.state = .repeated;
-                        self.repeat_count = @as(usize, @intCast(packet_header.count)) + 1;
-                        try self.source_reader.readSliceAll(self.repeat_data);
-
-                        continue :state_machine .repeated;
-                    },
-                    .raw => {
-                        self.state = .raw;
-                        self.repeat_count = (@as(usize, @intCast(packet_header.count)) + 1) * self.bytes_per_pixel;
-
-                        continue :state_machine .raw;
-                    },
-                }
-            },
-            .raw => {
-                if (self.repeat_count > 0) {
-                    const read_count = try self.source_reader.stream(writer, .min(.limited(remaining), .limited(self.repeat_count)));
-                    self.repeat_count -|= read_count;
-                    remaining -|= read_count;
-                    if (self.repeat_count == 0 and remaining > 0) {
-                        self.state = .read_header;
-                        continue :state_machine .read_header;
-                    } else {
-                        return @backingInt(limit) - remaining;
-                    }
-                } else {
-                    self.state = .read_header;
-                    continue :state_machine .read_header;
-                }
-            },
-            .repeated => {
-                if (self.wrote_repeat_data > 0 and self.wrote_repeat_data < self.repeat_data.len) {
-                    const to_write = @min(self.repeat_data.len - self.wrote_repeat_data, remaining);
-                    const written = try writer.write(self.repeat_data[self.wrote_repeat_data..(self.wrote_repeat_data + to_write)]);
-                    remaining -|= written;
-
-                    if ((self.wrote_repeat_data + written) == self.repeat_data.len) {
-                        self.wrote_repeat_data = 0;
-                        self.repeat_count -|= 1;
-                    } else {
-                        self.wrote_repeat_data += written;
-                    }
-                } else {
-                    const repeat_byte_size = self.repeat_count * self.repeat_data.len;
-                    const effective_repeat_count = if (remaining > repeat_byte_size) self.repeat_count else @min(remaining / self.repeat_data.len, self.repeat_count);
-                    const repeated_byte_count = try writer.writeSplat(&.{self.repeat_data}, effective_repeat_count);
-                    if (repeated_byte_count > 0) {
-                        self.repeat_count -|= repeated_byte_count / self.repeat_data.len;
-                        remaining -|= repeated_byte_count;
-                    } else {
-                        const to_write = @min(self.repeat_data.len - self.wrote_repeat_data, remaining);
-                        const written = try writer.write(self.repeat_data[self.wrote_repeat_data..(self.wrote_repeat_data + to_write)]);
-                        remaining -|= written;
-
-                        if ((self.wrote_repeat_data + written) == self.repeat_data.len) {
-                            self.wrote_repeat_data = 0;
-                            self.repeat_count -|= 1;
-                        } else {
-                            self.wrote_repeat_data += written;
-                        }
-                    }
-                }
-
-                if (self.repeat_count == 0) {
-                    self.state = .read_header;
-                }
-
-                if (remaining > 0) {
-                    if (self.state == .read_header) {
-                        continue :state_machine .read_header;
-                    } else if (self.state == .repeated) {
-                        continue :state_machine .repeated;
-                    }
-                } else {
-                    return @backingInt(limit) - remaining;
-                }
-            },
+        if (self.remaining == 0) {
+            const packet_header = try self.source_reader.takeStruct(RLEPacketHeader, .little);
+            if (packet_header.packet_type == .repeated) {
+                try self.source_reader.readSliceAll(self.repeat_data[0..self.bytes_per_pixel]);
+                self.repeat_offset = 0;
+            }
+            self.packet_type = packet_header.packet_type;
+            self.remaining = (@as(usize, packet_header.count) + 1) * self.bytes_per_pixel;
         }
 
-        return 0;
+        const packet_limit = limit.min(.limited(self.remaining));
+        const written = switch (self.packet_type) {
+            .raw => try self.source_reader.stream(writer, packet_limit),
+            .repeated => written: {
+                const dest = packet_limit.slice(try writer.writableSliceGreedy(1));
+                for (dest) |*byte| {
+                    byte.* = self.repeat_data[self.repeat_offset];
+                    self.repeat_offset += 1;
+                    if (self.repeat_offset == self.bytes_per_pixel) self.repeat_offset = 0;
+                }
+                writer.advance(dest.len);
+                break :written dest.len;
+            },
+        };
+        self.remaining -= written;
+        return written;
     }
 };
 
@@ -862,6 +789,8 @@ pub const TGA = struct {
 
     pub fn pixelFormat(self: TGA) Image.Error!PixelFormat {
         if (self.header.image_type.indexed) {
+            if (self.header.image_spec.bit_per_pixel != 8) return Image.Error.Unsupported;
+
             if (self.header.image_type.truecolor) {
                 return PixelFormat.grayscale8;
             }
@@ -926,7 +855,8 @@ pub const TGA = struct {
 
         const pixel_format = try self.pixelFormat();
 
-        var pixels = try color.PixelStorage.init(allocator, pixel_format, self.width() * self.height());
+        const pixel_count = try Image.countPixels(self.width(), self.height(), pixel_format, 1);
+        var pixels = try color.PixelStorage.init(allocator, pixel_format, pixel_count);
         errdefer pixels.deinit(allocator);
 
         const is_compressed = self.header.image_type.run_length;
@@ -935,16 +865,10 @@ pub const TGA = struct {
         var rle_decoder: ?TargaRLEDecoder = null;
         var rle_decompression_buffer: [512]u8 = undefined;
 
-        defer {
-            if (rle_decoder) |rle| {
-                rle.deinit();
-            }
-        }
-
         if (is_compressed) {
-            const bytes_per_pixel = (self.header.image_spec.bit_per_pixel + 7) / 8;
+            const bytes_per_pixel = self.header.image_spec.bit_per_pixel / 8;
 
-            rle_decoder = try TargaRLEDecoder.init(allocator, reader, bytes_per_pixel, rle_decompression_buffer[0..]);
+            rle_decoder = TargaRLEDecoder.init(reader, bytes_per_pixel, rle_decompression_buffer[0..]);
             if (rle_decoder) |*rle| {
                 targa_reader = &rle.reader;
             }
@@ -962,15 +886,15 @@ pub const TGA = struct {
             },
             .indexed8 => {
                 // Read color map, it is not compressed by RLE so always use the original reader
+                const palette_size = @as(usize, self.header.color_map_spec.first_entry_index) + self.header.color_map_spec.length;
+                if (palette_size > pixels.indexed8.palette.len) {
+                    return Image.ReadError.InvalidData;
+                }
+                pixels.indexed8.resizePalette(palette_size);
+
                 switch (self.header.color_map_spec.bit_depth) {
-                    15, 16 => {
-                        pixels.indexed8.resizePalette(self.header.color_map_spec.length);
-                        try self.readColorMap16(pixels.indexed8, reader);
-                    },
-                    24 => {
-                        pixels.indexed8.resizePalette(self.header.color_map_spec.length);
-                        try self.readColorMap24(pixels.indexed8, reader);
-                    },
+                    15, 16 => try self.readColorMap16(pixels.indexed8, reader),
+                    24 => try self.readColorMap24(pixels.indexed8, reader),
                     else => {
                         return Image.Error.Unsupported;
                     },
@@ -1058,7 +982,7 @@ pub const TGA = struct {
 
     fn readColorMap16(self: *TGA, data: color.IndexedStorage8, reader: *std.Io.Reader) Image.ReadError!void {
         var data_index: usize = self.header.color_map_spec.first_entry_index;
-        const data_end: usize = self.header.color_map_spec.first_entry_index + self.header.color_map_spec.length;
+        const data_end: usize = data_index + self.header.color_map_spec.length;
 
         while (data_index < data_end) : (data_index += 1) {
             const raw_color: u15 = @truncate(try reader.takeInt(u16, .little));
@@ -1073,7 +997,7 @@ pub const TGA = struct {
 
     fn readColorMap24(self: *TGA, data: color.IndexedStorage8, reader: *std.Io.Reader) Image.ReadError!void {
         var data_index: usize = self.header.color_map_spec.first_entry_index;
-        const data_end: usize = self.header.color_map_spec.first_entry_index + self.header.color_map_spec.length;
+        const data_end: usize = data_index + self.header.color_map_spec.length;
 
         while (data_index < data_end) : (data_index += 1) {
             data.palette[data_index].b = try reader.takeByte();
@@ -1440,7 +1364,7 @@ pub const TGA = struct {
 
     fn writeColorMap16(self: TGA, writer: *std.Io.Writer, indexed: color.IndexedStorage8) Image.WriteError!void {
         var data_index: usize = self.header.color_map_spec.first_entry_index;
-        const data_end: usize = self.header.color_map_spec.first_entry_index + self.header.color_map_spec.length;
+        const data_end: usize = data_index + self.header.color_map_spec.length;
 
         while (data_index < data_end) : (data_index += 1) {
             const converted_color = color.Rgb555{
@@ -1455,7 +1379,7 @@ pub const TGA = struct {
 
     fn writeColorMap24(self: TGA, writer: *std.Io.Writer, indexed: color.IndexedStorage8) Image.WriteError!void {
         var data_index: usize = self.header.color_map_spec.first_entry_index;
-        const data_end: usize = self.header.color_map_spec.first_entry_index + self.header.color_map_spec.length;
+        const data_end: usize = data_index + self.header.color_map_spec.length;
 
         while (data_index < data_end) : (data_index += 1) {
             const converted_color = color.Bgr24{
