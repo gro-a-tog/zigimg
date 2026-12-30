@@ -1163,32 +1163,72 @@ test "Refuse a GIF of more memory than its limit" {
     try std.testing.expectError(error.InvalidData, zigimg.Image.fromMemory(gpa, canvas ++ "\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x0c\x02\x44\x01\x00\x3b"));
 }
 
-test "the canvas of a GIF grows to hold its first picture and cuts off the others" {
+/// Expects that the frames of `file` show `expected`, a letter for each pixel:
+/// black, red, green, blue, or a dot for one without a color.
+fn expectFrames(expected: []const []const u8, file: []const u8) !void {
     const gpa = std.testing.allocator;
-    const canvas = "GIF89a\x02\x00\x02\x00\x81\x00\x00" ++ "\x00\x00\x00\xff\x00\x00\x00\xff\x00\x00\x00\xff";
-    // Three pixels, 1, 2 and 3, from the right column on
-    const picture = "\x2c\x01\x00\x00\x00\x03\x00\x01\x00\x00\x02\x03\x0c\xc5\x15\x00";
-    // The pixels 3 and 2 in the upper row
-    const inside = "\x2c\x00\x00\x00\x00\x02\x00\x01\x00\x00\x02\x02\x9c\x0a\x00";
-    const cases = [_]struct { []const u8, usize, []const u2 }{
-        .{ canvas ++ picture ++ "\x3b", 4, &.{ 0, 1, 2, 3, 0, 0, 0, 0 } },
-        .{ canvas ++ inside ++ picture ++ "\x3b", 2, &.{ 3, 1, 0, 0 } },
-    };
-    for (cases) |case| {
-        const file, const width, const expected = case;
-        var image = try zigimg.Image.fromMemory(gpa, file);
-        defer image.deinit(gpa);
-        try std.testing.expectEqual(width, image.width);
-        try std.testing.expectEqual(2, image.height);
-        try std.testing.expectEqualSlices(u2, expected, image.pixels.indexed2.indices);
+    var image: zigimg.Image = try .fromMemory(gpa, file);
+    defer image.deinit(gpa);
+
+    const frames = image.animation.frames.items;
+    if (frames.len > 0) try std.testing.expectEqual(expected.len, frames.len);
+    for (expected, 0..) |letters, i| {
+        var actual: std.ArrayList(u8) = .empty;
+        defer actual.deinit(gpa);
+        var pixels: zigimg.color.PixelStorageIterator = .init(if (frames.len > 0) &frames[i].pixels else &image.pixels);
+        while (pixels.next()) |pixel| {
+            const color = pixel.to.color(zigimg.color.Rgba32);
+            try actual.append(gpa, if (color.a == 0) '.' else switch (color.to.u32Rgb()) {
+                0x000000 => 'k',
+                0xff0000 => 'r',
+                0x00ff00 => 'g',
+                0x0000ff => 'b',
+                else => '?',
+            });
+        }
+        try std.testing.expectEqualStrings(letters, actual.items);
     }
 }
 
+const color_table = "\x00\x00\x00\xff\x00\x00\x00\xff\x00\x00\x00\xff";
+// Red, green, blue and red, all over a canvas of two by two
+const canvas_gif = "GIF89a\x02\x00\x02\x00\x81\x02\x00" ++ color_table;
+const whole_picture = "\x2c\x00\x00\x00\x00\x02\x00\x02\x00\x00" ++ "\x02\x03\x8c\x16\x05\x00";
+
+test "the canvas of a GIF grows to hold its first picture and cuts off the others" {
+    // Red, green and blue, from the right column on
+    const picture = "\x2c\x01\x00\x00\x00\x03\x00\x01\x00\x00" ++ "\x02\x02\x8c\x56\x00";
+    // Blue and green in the upper row
+    const inside = "\x2c\x00\x00\x00\x00\x02\x00\x01\x00\x00" ++ "\x02\x02\x9c\x0a\x00";
+    try expectFrames(&.{".rgb...."}, canvas_gif ++ picture ++ "\x3b");
+    try expectFrames(&.{"br.."}, canvas_gif ++ inside ++ picture ++ "\x3b");
+}
+
 test "an interlaced picture of a GIF that is shorter than the canvas" {
-    const gpa = std.testing.allocator;
-    const canvas = "GIF89a\x01\x00\x0a\x00\x81\x00\x00" ++ "\x00\x00\x00\xff\x00\x00\x00\xff\x00\x00\x00\xff";
+    const canvas = "GIF89a\x01\x00\x0a\x00\x81\x00\x00" ++ color_table;
     // The rows 0, 4, 2, 1 and 3 of five hold 0, 1, 2, 3 and 1
-    var image = try zigimg.Image.fromMemory(gpa, canvas ++ "\x2c\x00\x00\x01\x00\x01\x00\x05\x00\x40\x02\x05\x04\x43\x71\x4c\x01\x00\x3b");
-    defer image.deinit(gpa);
-    try std.testing.expectEqualSlices(u2, &.{ 0, 0, 3, 2, 1, 1, 0, 0, 0, 0 }, image.pixels.indexed2.indices);
+    try expectFrames(&.{".kbgrr...."}, canvas ++ "\x2c\x00\x00\x01\x00\x01\x00\x05\x00\x40\x02\x05\x04\x43\x71\x4c\x01\x00\x3b");
+}
+
+test "a cleared part of a GIF shows no background color" {
+    const keep = "\x21\xf9\x04\x04\x05\x00\x00\x00";
+    const clear = "\x21\xf9\x04\x08\x05\x00\x00\x00";
+    const upper_left = "\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00" ++ "\x02\x02\x5c\x01\x00";
+    const lower_right = "\x2c\x01\x00\x01\x00\x01\x00\x01\x00\x00" ++ "\x02\x02\x5c\x01\x00";
+    try expectFrames(&.{ "rgbr", "b..." }, canvas_gif ++ clear ++ whole_picture ++ keep ++ upper_left ++ "\x3b");
+    try expectFrames(&.{ "rgbr", "bgbr", ".gbb" }, canvas_gif ++ keep ++ whole_picture ++ clear ++ upper_left ++ keep ++ lower_right ++ "\x3b");
+
+    // A picture that covers everything again needs no more than an index
+    const file = canvas_gif ++ clear ++ whole_picture ++ clear ++ whole_picture ++ "\x3b";
+    try expectFrames(&.{ "rgbr", "rgbr" }, file);
+    var image: zigimg.Image = try .fromMemory(std.testing.allocator, file);
+    defer image.deinit(std.testing.allocator);
+    try std.testing.expectEqual(.indexed2, image.pixelFormat());
+}
+
+test "a frame of a GIF with a color table of its own keeps the colors around it" {
+    const keep = "\x21\xf9\x04\x04\x05\x00\x00\x00";
+    // Blue, whose index is red in the table of the file
+    const picture = "\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x81" ++ "\x00\xff\x00\x00\x00\xff\xff\x00\x00\x00\x00\x00" ++ "\x02\x02\x4c\x01\x00";
+    try expectFrames(&.{ "rgbr", "bgbr" }, canvas_gif ++ keep ++ whole_picture ++ keep ++ picture ++ "\x3b");
 }

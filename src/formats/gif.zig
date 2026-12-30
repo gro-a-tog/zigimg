@@ -737,16 +737,11 @@ pub const GIF = struct {
         var previous_canvas = try self.createNewAnimationFrame(frame_list_allocator, final_pixel_format);
         defer previous_canvas.deinit(frame_list_allocator);
 
-        // A first frame with a transparent color leaves the canvas transparent
-        // where it covers nothing, as every browser draws it.
+        // The canvas starts without a color. No browser shows the background
+        // color that the file names.
         const shared_index = self.sharedTransparentIndex();
         if (shared_index) |transparent_index| {
             if (final_pixel_format.isIndexed()) fillWithIndex(&canvas, transparent_index);
-            copyFrame(&canvas, &previous_canvas);
-        } else if (self.header.flags.use_global_color_table and !self.startsTransparent()) {
-            fillPalette(&canvas, self.global_color_table.data, null);
-            fillWithBackgroundColor(&canvas, self.global_color_table.data, self.header.background_color_index);
-
             copyFrame(&canvas, &previous_canvas);
         }
 
@@ -780,11 +775,8 @@ pub const GIF = struct {
             }
 
             for (frame.sub_images.items) |sub_image| {
-                const effective_color_table = if (sub_image.image_descriptor.flags.has_local_color_table) sub_image.local_color_table.data else self.global_color_table.data;
-
-                if (sub_image.image_descriptor.flags.has_local_color_table) {
-                    fillPalette(&current_animation_frame, effective_color_table, shared_index);
-                }
+                const effective_color_table = self.colorTable(sub_image);
+                fillPalette(&current_animation_frame, effective_color_table, shared_index);
 
                 self.renderSubImage(sub_image, &canvas, effective_color_table, transparency_index_opt);
             }
@@ -803,9 +795,7 @@ pub const GIF = struct {
                 },
                 .restore_background_color => {
                     for (frame.sub_images.items) |sub_image| {
-                        const effective_color_table = if (sub_image.image_descriptor.flags.has_local_color_table) sub_image.local_color_table.data else self.global_color_table.data;
-
-                        self.replaceWithBackground(sub_image, &canvas, effective_color_table, transparency_index_opt);
+                        self.clearSubImage(sub_image, &canvas, shared_index);
                     }
 
                     copyFrame(&canvas, &previous_canvas);
@@ -869,10 +859,8 @@ pub const GIF = struct {
         }
     }
 
-    fn startsTransparent(self: *const GIF) bool {
-        if (self.frames.items.len == 0) return false;
-        const graphics_control = self.frames.items[0].graphics_control orelse return false;
-        return graphics_control.flags.has_transparent_color;
+    fn colorTable(self: *const GIF, sub_image: *const SubImage) []const color.Rgb24 {
+        return if (sub_image.image_descriptor.flags.has_local_color_table) sub_image.local_color_table.data else self.global_color_table.data;
     }
 
     /// The transparent index that every frame of a GIF names, or null where two
@@ -889,9 +877,7 @@ pub const GIF = struct {
             shared = index;
 
             for (frame.sub_images.items) |sub_image| {
-                const flags = sub_image.image_descriptor.flags;
-                const table = if (flags.has_local_color_table) sub_image.local_color_table.data else self.global_color_table.data;
-                if (index >= table.len) return null;
+                if (index >= self.colorTable(sub_image).len) return null;
             }
         }
 
@@ -923,21 +909,18 @@ pub const GIF = struct {
         }
     }
 
-    fn replaceWithBackground(self: *const GIF, sub_image: *const SubImage, canvas: *Image.AnimationFrame, effective_color_table: []const color.Rgb24, transparency_index_opt: ?u8) void {
-        const background_color_index = transparency_index_opt orelse self.header.background_color_index;
-
+    /// Takes the color from every pixel of `canvas` that `sub_image` covers.
+    fn clearSubImage(self: *const GIF, sub_image: *const SubImage, canvas: *Image.AnimationFrame, shared_index: ?u8) void {
         for (0..sub_image.image_descriptor.height) |y| {
             const span = self.canvasSpan(sub_image, y) orelse return;
 
             switch (canvas.pixels) {
                 inline .indexed1, .indexed2, .indexed4, .indexed8 => |pixels| {
-                    @memset(pixels.indices[span.start..][0..span.len], std.math.cast(@TypeOf(pixels.indices[0]), background_color_index) orelse 0);
+                    // Without such an index the next frame draws over all of it
+                    const index = shared_index orelse return;
+                    @memset(pixels.indices[span.start..][0..span.len], std.math.cast(@TypeOf(pixels.indices[0]), index) orelse 0);
                 },
-                .rgb24 => |pixels| {
-                    if (background_color_index < effective_color_table.len) {
-                        @memset(pixels[span.start..][0..span.len], effective_color_table[background_color_index]);
-                    }
-                },
+                .rgb24 => return,
                 .rgba32 => |pixels| @memset(pixels[span.start..][0..span.len], color.Rgba32.from.u32Rgba(0)),
                 else => std.debug.panic("Pixel format {s} not supported", .{@tagName(canvas.pixels)}),
             }
@@ -1035,6 +1018,85 @@ pub const GIF = struct {
         return new_frame;
     }
 
+    const CanvasNeeds = struct {
+        /// Some pixel that shows has no color
+        alpha: bool = false,
+        /// Some frame shows the colors of two tables
+        many_tables: bool = false,
+    };
+
+    /// Follows what each frame leaves on the canvas for the next. A pixel counts
+    /// as one without a color until an opaque image covers the whole canvas.
+    fn canvasNeeds(self: *const GIF, shared_index: ?u8) CanvasNeeds {
+        const Canvas = struct {
+            color_table: []const color.Rgb24 = &.{},
+            is_opaque: bool = false,
+        };
+
+        var needs: CanvasNeeds = .{};
+        var canvas: Canvas = .{};
+
+        for (self.frames.items) |frame| {
+            const previous_canvas = canvas;
+            const flags: GraphicControlExtensionFlags = if (frame.graphics_control) |graphics_control| graphics_control.flags else .{};
+
+            for (frame.sub_images.items) |sub_image| {
+                const color_table = self.colorTable(sub_image);
+                const keeps_colors = startsWithColors(color_table, canvas.color_table, shared_index);
+
+                if (keeps_colors and canvas.is_opaque) {
+                    canvas.color_table = color_table;
+                } else if (!flags.has_transparent_color and self.coversCanvas(sub_image) and isOpaque(sub_image, color_table)) {
+                    canvas = .{ .color_table = color_table, .is_opaque = true };
+                } else {
+                    if (!keeps_colors) needs.many_tables = true;
+                    canvas.color_table = color_table;
+                }
+            }
+
+            // A frame without an image has the palette of the file
+            if (frame.sub_images.items.len == 0 and !startsWithColors(self.global_color_table.data, canvas.color_table, shared_index)) {
+                needs.many_tables = true;
+            }
+            if (!canvas.is_opaque) needs.alpha = true;
+
+            switch (flags.disposal_method) {
+                .restore_to_previous => canvas = previous_canvas,
+                .restore_background_color => for (frame.sub_images.items) |sub_image| {
+                    if (self.coversCanvas(sub_image)) canvas = .{} else canvas.is_opaque = false;
+                },
+                else => {},
+            }
+        }
+
+        return needs;
+    }
+
+    fn coversCanvas(self: *const GIF, sub_image: *const SubImage) bool {
+        const descriptor = sub_image.image_descriptor;
+        return descriptor.left_position == 0 and descriptor.top_position == 0 and
+            descriptor.width >= self.header.width and descriptor.height >= self.header.height;
+    }
+
+    /// Whether `color_table` has a color for every pixel of `sub_image`.
+    fn isOpaque(sub_image: *const SubImage, color_table: []const color.Rgb24) bool {
+        const descriptor = sub_image.image_descriptor;
+        const pixel_count = @as(usize, descriptor.width) * descriptor.height;
+        if (pixel_count == 0 or sub_image.pixels.len < pixel_count) return false;
+        if (color_table.len > std.math.maxInt(u8)) return true;
+        return std.mem.max(u8, sub_image.pixels) < color_table.len;
+    }
+
+    /// Whether every index of `colors` but `transparent_index` means the same in
+    /// `color_table`.
+    fn startsWithColors(color_table: []const color.Rgb24, colors: []const color.Rgb24, transparent_index: ?u8) bool {
+        if (color_table.len < colors.len) return false;
+        for (color_table[0..colors.len], colors, 0..) |a, b, index| {
+            if (!std.meta.eql(a, b) and index != (transparent_index orelse colors.len)) return false;
+        }
+        return true;
+    }
+
     fn findBestPixelFormat(self: *const GIF) PixelFormat {
         var total_color_count: usize = 0;
 
@@ -1066,10 +1128,15 @@ pub const GIF = struct {
 
         total_color_count += max_color_per_frame;
 
-        // Frames that share no transparent index cannot share the canvas of
-        // an indexed format.
-        if (self.startsTransparent() and self.sharedTransparentIndex() == null) {
+        // An index shows no color only where every frame names it as transparent,
+        // and one palette holds only one table.
+        const shared_index = self.sharedTransparentIndex();
+        const needs = self.canvasNeeds(shared_index);
+        if (needs.alpha and (shared_index == null or needs.many_tables)) {
             return .rgba32;
+        }
+        if (needs.many_tables) {
+            return .rgb24;
         }
 
         if (total_color_count <= (1 << 1)) {
