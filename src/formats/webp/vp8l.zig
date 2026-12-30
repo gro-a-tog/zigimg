@@ -202,8 +202,8 @@ const TableStorage = struct {
     fn init(allocator: std.mem.Allocator, size: usize) !TableStorage {
         var storage = TableStorage{};
         errdefer storage.deinit(allocator);
-        const root = try allocator.alloc(HuffmanCode, size);
-        try storage.segments.append(allocator, root);
+        try storage.segments.ensureUnusedCapacity(allocator, 1);
+        storage.segments.appendAssumeCapacity(try allocator.alloc(HuffmanCode, size));
         return storage;
     }
 

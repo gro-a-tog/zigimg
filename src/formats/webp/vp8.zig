@@ -1126,12 +1126,14 @@ fn getCoeffs(br: *BitReader, prob: *const [NUM_BANDS]BandProbas, ctx: u32, dq: [
 const TRANSFORM_AC3_C1 = 20091;
 const TRANSFORM_AC3_C2 = 35468;
 
+// Both products wrap as in libwebp: with 16-bit coefficients at the end of their
+// range, the first pass of `transformOne` leaves more than the second can take.
 inline fn mul1(a: i32) i32 {
-    return ((a * TRANSFORM_AC3_C1) >> 16) + a;
+    return ((a *% TRANSFORM_AC3_C1) >> 16) + a;
 }
 
 inline fn mul2(a: i32) i32 {
-    return (a * TRANSFORM_AC3_C2) >> 16;
+    return (a *% TRANSFORM_AC3_C2) >> 16;
 }
 
 inline fn clip8b(v: i32) u8 {
@@ -1212,6 +1214,7 @@ fn transformDCUV(in: *const [64]i16, dst: []u8, p: usize) void {
 }
 
 // Paragraph 14.3: inverse Walsh-Hadamard transform of the DC coefficients.
+// The results are cut to 16 bits as in libwebp.
 fn transformWHT(in: *const [16]i16, out: []i16) void {
     var tmp: [16]i32 = undefined;
     for (0..4) |i| {
@@ -1231,10 +1234,10 @@ fn transformWHT(in: *const [16]i16, out: []i16) void {
         const a2 = tmp[1 + i * 4] - tmp[2 + i * 4];
         const a3 = dc - tmp[3 + i * 4];
         const base = i * 64;
-        out[base + 0] = @intCast((a0 + a1) >> 3);
-        out[base + 16] = @intCast((a3 + a2) >> 3);
-        out[base + 32] = @intCast((a0 - a1) >> 3);
-        out[base + 48] = @intCast((a3 - a2) >> 3);
+        out[base + 0] = @truncate((a0 + a1) >> 3);
+        out[base + 16] = @truncate((a3 + a2) >> 3);
+        out[base + 32] = @truncate((a0 - a1) >> 3);
+        out[base + 48] = @truncate((a3 - a2) >> 3);
     }
 }
 
@@ -2054,6 +2057,22 @@ test "transform WHT with DC only" {
     transformWHT(&in, &out);
     // (80 + 3) >> 3 = 10 for every block DC
     for (0..16) |i| try std.testing.expectEqual(@as(i16, 10), out[i * 16]);
+}
+
+test "transforms of the largest coefficients" {
+    // A damaged file holds any coefficients, and libwebp lets the sums wrap
+    for ([_]i16{ std.math.minInt(i16), std.math.maxInt(i16) }) |extreme| {
+        for ([_]i16{ std.math.minInt(i16), 0, std.math.maxInt(i16) }) |other| {
+            var in: [16]i16 = undefined;
+            for (&in, 0..) |*coefficient, i| coefficient.* = if (i % 3 == 0) extreme else other;
+            var out: [256]i16 = @splat(0);
+            transformWHT(&in, &out);
+            var pixels: [4 * BPS]u8 = @splat(128);
+            transformOne(&in, &pixels, 0);
+            transformAC3(&in, &pixels, 0);
+            transformDC(&in, &pixels, 0);
+        }
+    }
 }
 
 test "frame info" {

@@ -28,7 +28,6 @@ const VP8X_CHUNK_SIZE = 10;
 const ANIM_CHUNK_SIZE = 6;
 const ANMF_CHUNK_SIZE = 16;
 const MAX_CANVAS_SIZE = 1 << 24; // 24-bit max for VP8X width/height.
-const MAX_IMAGE_AREA = 1 << 32; // 32-bit max for width x height.
 
 /// VP8X feature flags (first byte of the VP8X payload).
 pub const Features = bitpack struct(u8) {
@@ -187,7 +186,7 @@ fn decodeExtended(allocator: std.mem.Allocator, vp8x: []const u8, chunks: *Chunk
         .width = 1 + readLe24(vp8x[4..7]),
         .height = 1 + readLe24(vp8x[7..10]),
     };
-    if (@as(u64, canvas.width) * canvas.height >= MAX_IMAGE_AREA) return Image.ReadError.InvalidData;
+    _ = try Image.countPixels(canvas.width, canvas.height, .rgba32, 1);
 
     if (canvas.features.animation) {
         return decodeAnimation(allocator, canvas, chunks);
@@ -293,6 +292,7 @@ fn decodeAnimation(allocator: std.mem.Allocator, canvas: Canvas, chunks: *ChunkI
 
                 // Start from the previous (disposed) canvas, or a cleared one for key frames.
                 const frame_num = result.animation.frames.items.len + 1;
+                _ = try Image.countPixels(canvas.width, canvas.height, .rgba32, frame_num);
                 const current = try allocator.alloc(color.Rgba32, canvas_pixels);
                 errdefer allocator.free(current);
 
