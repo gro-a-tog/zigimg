@@ -402,11 +402,12 @@ pub const PAM = struct {
     }
 
     /// Fills `samples`, each mapped from [0..`maxval`] to the whole range of `T`.
+    /// A sample of two bytes has its most significant byte first.
     fn readSamples(comptime T: type, samples: []align(1) T, maxval: u16, reader: *std.Io.Reader) Image.ReadError!void {
         try reader.readSliceAll(@ptrCast(samples));
         if (T == u8 and maxval == std.math.maxInt(u8)) return;
         for (samples) |*sample| {
-            sample.* = try mapValue(T, std.mem.littleToNative(T, sample.*), @intCast(maxval), std.math.maxInt(T));
+            sample.* = try mapValue(T, std.mem.bigToNative(T, sample.*), @intCast(maxval), std.math.maxInt(T));
         }
     }
 
@@ -494,14 +495,14 @@ pub const PAM = struct {
                     .grayscale1 => |x| try writer.writeByte(x[offset + column].value),
                     .grayscale4 => |x| try writer.writeByte(x[offset + column].value),
                     .grayscale8 => |x| try writer.writeByte(x[offset + column].value),
-                    .grayscale16 => |x| try writer.writeInt(u16, x[offset + column].value, .little),
+                    .grayscale16 => |x| try writer.writeInt(u16, x[offset + column].value, .big),
                     .grayscale8Alpha => |x| {
                         try writer.writeByte(x[offset + column].value);
                         try writer.writeByte(x[offset + column].alpha);
                     },
                     .grayscale16Alpha => |x| {
-                        try writer.writeInt(u16, x[offset + column].value, .little);
-                        try writer.writeInt(u16, x[offset + column].alpha, .little);
+                        try writer.writeInt(u16, x[offset + column].value, .big);
+                        try writer.writeInt(u16, x[offset + column].alpha, .big);
                     },
                     .bgr555 => |x| {
                         try writer.writeByte(x[offset + column].r);
@@ -536,15 +537,15 @@ pub const PAM = struct {
                         try writer.writeByte(x[offset + column].a);
                     },
                     .rgb48 => |x| {
-                        try writer.writeInt(u16, x[offset + column].r, .little);
-                        try writer.writeInt(u16, x[offset + column].g, .little);
-                        try writer.writeInt(u16, x[offset + column].b, .little);
+                        try writer.writeInt(u16, x[offset + column].r, .big);
+                        try writer.writeInt(u16, x[offset + column].g, .big);
+                        try writer.writeInt(u16, x[offset + column].b, .big);
                     },
                     .rgba64 => |x| {
-                        try writer.writeInt(u16, x[offset + column].r, .little);
-                        try writer.writeInt(u16, x[offset + column].g, .little);
-                        try writer.writeInt(u16, x[offset + column].b, .little);
-                        try writer.writeInt(u16, x[offset + column].a, .little);
+                        try writer.writeInt(u16, x[offset + column].r, .big);
+                        try writer.writeInt(u16, x[offset + column].g, .big);
+                        try writer.writeInt(u16, x[offset + column].b, .big);
+                        try writer.writeInt(u16, x[offset + column].a, .big);
                     },
                     else => unreachable, // can't happen, already handled in fromImage
                 }

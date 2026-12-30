@@ -285,10 +285,10 @@ test "reads rgba pam with maxval 65535" {
 
     try std.testing.expectEqual(@as(usize, 4), image.pixels.len());
     try helpers.expectEqSlice(zigimg.color.Rgba64, image.pixels.rgba64, &[4]zigimg.color.Rgba64{
-        .{ .r = 25185, .g = 25699, .b = 26213, .a = 26727 },
-        .{ .r = 27241, .g = 27755, .b = 28269, .a = 28783 },
-        .{ .r = 29297, .g = 29811, .b = 30325, .a = 30839 },
-        .{ .r = 31353, .g = 31867, .b = 32381, .a = 49791 },
+        .{ .r = 0x6162, .g = 0x6364, .b = 0x6566, .a = 0x6768 },
+        .{ .r = 0x696a, .g = 0x6b6c, .b = 0x6d6e, .a = 0x6f70 },
+        .{ .r = 0x7172, .g = 0x7374, .b = 0x7576, .a = 0x7778 },
+        .{ .r = 0x797a, .g = 0x7b7c, .b = 0x7d7e, .a = 0x7fc2 },
     });
 }
 
@@ -296,5 +296,28 @@ test "PAM: small pictures read whole, damaged and without memory" {
     try helpers.expectSmall(&.{
         .{ "rgb.pam", "rgb" },
         .{ "graya.pam", "graya" },
+        .{ "deep.pam", "rgba" },
     });
+}
+
+test "PAM: samples of two bytes are written with the most significant byte first" {
+    const gpa = helpers.zigimg_test_allocator;
+    inline for (.{ .grayscale16, .grayscale16Alpha, .rgb48, .rgba64 }) |format| {
+        var image = try zigimg.Image.create(gpa, 2, 1, format);
+        defer image.deinit(gpa);
+        const pixels = @field(image.pixels, @tagName(format));
+        const samples: []align(1) u16 = @ptrCast(pixels);
+        for (samples, 1..) |*sample, i| sample.* = @intCast(0x1234 * i);
+
+        var buffer: [256]u8 = undefined;
+        const written = try image.writeToMemory(gpa, &buffer, .{ .pam = .{} });
+        for (samples, 0..) |sample, i| {
+            const at = written.len - 2 * (samples.len - i);
+            try std.testing.expectEqual(sample, std.mem.readInt(u16, written[at..][0..2], .big));
+        }
+
+        var again = try zigimg.Image.fromMemory(gpa, written);
+        defer again.deinit(gpa);
+        try std.testing.expectEqualSlices(u8, image.rawBytes(), again.rawBytes());
+    }
 }
