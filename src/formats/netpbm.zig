@@ -134,15 +134,17 @@ fn parseNumber(reader: *std.Io.Reader, buffer: []u8) Image.ReadError!usize {
 }
 
 fn loadBinaryBitmap(header: Header, data: []color.Grayscale1, reader: *std.Io.Reader) Image.ReadError!void {
-    var bit_reader: io.BitReader(.big) = .{
-        .reader = reader,
-    };
-
     for (0..header.height) |row_index| {
-        for (data[row_index * header.width ..][0..header.width]) |*sample| {
-            sample.value = ~(try bit_reader.readBitsNoEof(u1, 1));
+        var row = data[row_index * header.width ..][0..header.width];
+        while (row.len > 0) {
+            // 1 is black, and the leftmost pixel is the highest bit
+            const byte = ~(try reader.takeByte());
+            const samples = row[0..@min(8, row.len)];
+            for (samples, 0..) |*sample, index| {
+                sample.value = @truncate(byte >> @intCast(7 - index));
+            }
+            row = row[samples.len..];
         }
-        bit_reader.alignToByte();
     }
 }
 
@@ -166,43 +168,50 @@ fn loadAsciiBitmap(header: Header, data: []color.Grayscale1, reader: *std.Io.Rea
 }
 
 /// Maps `value` from 0 to `max_value` to the whole range of `T`.
-fn scaleValue(comptime T: type, value: usize, max_value: usize) T {
-    return @intCast((std.math.maxInt(T) * @min(value, max_value) + max_value / 2) / max_value);
+fn scaleValue(comptime T: type, value: u16, max_value: u16) T {
+    return @intCast((@as(u32, std.math.maxInt(T)) * @min(value, max_value) + max_value / 2) / max_value);
 }
 
-/// Reads one sample. An ASCII one is a number between whitespace, and a binary
-/// one takes one byte, or two where `header.max_value` does not fit in one.
-fn readValue(comptime T: type, header: Header, reader: *std.Io.Reader) Image.ReadError!T {
-    var read_buffer: [16]u8 = undefined;
-    const value: usize = if (!header.binary)
-        try parseNumber(reader, &read_buffer)
-    else if (header.max_value > 255)
-        try reader.takeInt(u16, .big)
-    else
-        try reader.takeByte();
-    return if (header.max_value == std.math.maxInt(T)) @intCast(@min(value, header.max_value)) else scaleValue(T, value, header.max_value);
+/// Fills `samples`, scaled to the whole range of `T`. A sample of an ASCII file
+/// is a number between whitespace, and one of a binary file takes one byte, or
+/// two where `header.max_value` does not fit in one.
+fn loadSamples(comptime T: type, header: Header, samples: []T, reader: *std.Io.Reader) Image.ReadError!void {
+    const max_value: u16 = @intCast(header.max_value);
+    if (!header.binary) {
+        var read_buffer: [16]u8 = undefined;
+        for (samples) |*sample| {
+            const value: u16 = @intCast(@min(try parseNumber(reader, &read_buffer), max_value));
+            sample.* = if (max_value == std.math.maxInt(T)) @intCast(value) else scaleValue(T, value, max_value);
+        }
+    } else if (T == u8 and max_value <= 255) {
+        try reader.readSliceAll(samples);
+        if (max_value < 255) for (samples) |*sample| {
+            sample.* = scaleValue(T, sample.*, max_value);
+        };
+    } else {
+        var wide_buffer: [256]u16 = undefined;
+        var rest = samples;
+        while (rest.len > 0) {
+            const wide = wide_buffer[0..@min(wide_buffer.len, rest.len)];
+            try reader.readSliceEndian(u16, wide, .big);
+            for (rest[0..wide.len], wide) |*sample, value| {
+                sample.* = scaleValue(T, value, max_value);
+            }
+            rest = rest[wide.len..];
+        }
+    }
 }
 
 fn loadGraymap(header: Header, pixels: *color.PixelStorage, reader: *std.Io.Reader) Image.ReadError!void {
     switch (pixels.*) {
-        .grayscale8 => |data| for (data) |*pixel| {
-            pixel.* = .{ .value = try readValue(u8, header, reader) };
-        },
-        .grayscale16 => |data| for (data) |*pixel| {
-            pixel.* = .{ .value = try readValue(u16, header, reader) };
-        },
+        .grayscale8 => |data| try loadSamples(u8, header, @ptrCast(data), reader),
+        .grayscale16 => |data| try loadSamples(u16, header, @ptrCast(data), reader),
         else => unreachable,
     }
 }
 
 fn loadRgbmap(header: Header, data: []color.Rgb24, reader: *std.Io.Reader) Image.ReadError!void {
-    for (data) |*pixel| {
-        pixel.* = .{
-            .r = try readValue(u8, header, reader),
-            .g = try readValue(u8, header, reader),
-            .b = try readValue(u8, header, reader),
-        };
-    }
+    try loadSamples(u8, header, @ptrCast(data), reader);
 }
 
 fn Netpbm(comptime header_numbers: []const u8, comptime supported_format: Format) type {

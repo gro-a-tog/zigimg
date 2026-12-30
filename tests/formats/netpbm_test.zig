@@ -621,3 +621,23 @@ test "PNM: small pictures read whole, damaged and without memory" {
         .{ "rgb.ppm", "rgb" },
     });
 }
+
+test "PNM: binary samples are scaled to the whole range" {
+    var gray = try zigimg.Image.fromMemory(helpers.zigimg_test_allocator, "P5\n4 1\n7\n\x00\x03\x07\x09");
+    defer gray.deinit(helpers.zigimg_test_allocator);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 109, 255, 255 }, @ptrCast(gray.pixels.grayscale8));
+
+    // More samples than one block of the reader holds
+    const samples: [100][6]u8 = @splat("\x00\x00\x01\xf4\x03\xe8".*);
+    const wide: *const [600]u8 = @ptrCast(&samples);
+    var gray16 = try zigimg.Image.fromMemory(helpers.zigimg_test_allocator, "P5\n300 1\n1000\n" ++ wide);
+    defer gray16.deinit(helpers.zigimg_test_allocator);
+    const levels: [100][3]u16 = @splat(.{ 0, 32768, 65535 });
+    try std.testing.expectEqualSlices(u16, @ptrCast(&levels), @ptrCast(gray16.pixels.grayscale16));
+
+    var rgb = try zigimg.Image.fromMemory(helpers.zigimg_test_allocator, "P6\n100 1\n1000\n" ++ wide);
+    defer rgb.deinit(helpers.zigimg_test_allocator);
+    for (rgb.pixels.rgb24) |pixel| {
+        try std.testing.expectEqual(zigimg.color.Rgb24{ .r = 0, .g = 128, .b = 255 }, pixel);
+    }
+}

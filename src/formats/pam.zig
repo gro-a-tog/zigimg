@@ -401,6 +401,15 @@ pub const PAM = struct {
         return @intCast(@min(std.math.maxInt(T), @as(W, dst_maxval) * @as(W, val) / @as(W, src_maxval)));
     }
 
+    /// Fills `samples`, each mapped from [0..`maxval`] to the whole range of `T`.
+    fn readSamples(comptime T: type, samples: []align(1) T, maxval: u16, reader: *std.Io.Reader) Image.ReadError!void {
+        try reader.readSliceAll(@ptrCast(samples));
+        if (T == u8 and maxval == std.math.maxInt(u8)) return;
+        for (samples) |*sample| {
+            sample.* = try mapValue(T, std.mem.littleToNative(T, sample.*), @intCast(maxval), std.math.maxInt(T));
+        }
+    }
+
     fn readFrame(allocator: std.mem.Allocator, reader: *std.Io.Reader) Image.ReadError!?Image {
         // we don't use catch switch here because error.EndOfStream
         // might be the only possible error (and would thus trigger a
@@ -417,46 +426,15 @@ pub const PAM = struct {
         var image: Image = try header.initImage(allocator);
         errdefer image.deinit(allocator);
 
-        for (0..image.height) |row| {
-            const offset = row * image.width;
-            for (0..image.width) |column| {
-                switch (image.pixels) {
-                    .grayscale1 => |g| g[offset + column].value = @intCast(if (header.tuple_type == .mono) try mapValue(u8, try reader.takeByte(), 1, 1) else try mapValue(u8, try reader.takeByte(), 1, 1) & try mapValue(u8, try reader.takeByte(), 1, 1)),
-                    .grayscale8 => |g| g[offset + column].value = try mapValue(u8, try reader.takeByte(), @as(u8, @intCast(header.maxval)), std.math.maxInt(u8)),
-                    .grayscale8Alpha => |g| g[offset + column] = .{
-                        .value = try mapValue(u8, try reader.takeByte(), @as(u8, @intCast(header.maxval)), std.math.maxInt(u8)),
-                        .alpha = try mapValue(u8, try reader.takeByte(), @as(u8, @intCast(header.maxval)), std.math.maxInt(u8)),
-                    },
-                    .grayscale16 => |g| g[offset + column].value = try mapValue(u16, try reader.takeInt(u16, .little), header.maxval, std.math.maxInt(u16)),
-                    .grayscale16Alpha => |g| g[offset + column] = .{
-                        .value = try mapValue(u16, try reader.takeInt(u16, .little), header.maxval, std.math.maxInt(u16)),
-                        .alpha = try mapValue(u16, try reader.takeInt(u16, .little), header.maxval, std.math.maxInt(u16)),
-                    },
-                    .rgb24 => |x| x[offset + column] = .{
-                        .r = try mapValue(u8, try reader.takeByte(), @as(u8, @intCast(header.maxval)), std.math.maxInt(u8)),
-                        .g = try mapValue(u8, try reader.takeByte(), @as(u8, @intCast(header.maxval)), std.math.maxInt(u8)),
-                        .b = try mapValue(u8, try reader.takeByte(), @as(u8, @intCast(header.maxval)), std.math.maxInt(u8)),
-                    },
-                    .rgba32 => |x| x[offset + column] = .{
-                        .r = try mapValue(u8, try reader.takeByte(), @as(u8, @intCast(header.maxval)), std.math.maxInt(u8)),
-                        .g = try mapValue(u8, try reader.takeByte(), @as(u8, @intCast(header.maxval)), std.math.maxInt(u8)),
-                        .b = try mapValue(u8, try reader.takeByte(), @as(u8, @intCast(header.maxval)), std.math.maxInt(u8)),
-                        .a = try mapValue(u8, try reader.takeByte(), @as(u8, @intCast(header.maxval)), std.math.maxInt(u8)),
-                    },
-                    .rgb48 => |x| x[offset + column] = .{
-                        .r = try mapValue(u16, try reader.takeInt(u16, .little), header.maxval, std.math.maxInt(u16)),
-                        .g = try mapValue(u16, try reader.takeInt(u16, .little), header.maxval, std.math.maxInt(u16)),
-                        .b = try mapValue(u16, try reader.takeInt(u16, .little), header.maxval, std.math.maxInt(u16)),
-                    },
-                    .rgba64 => |x| x[offset + column] = .{
-                        .r = try mapValue(u16, try reader.takeInt(u16, .little), header.maxval, std.math.maxInt(u16)),
-                        .g = try mapValue(u16, try reader.takeInt(u16, .little), header.maxval, std.math.maxInt(u16)),
-                        .b = try mapValue(u16, try reader.takeInt(u16, .little), header.maxval, std.math.maxInt(u16)),
-                        .a = try mapValue(u16, try reader.takeInt(u16, .little), header.maxval, std.math.maxInt(u16)),
-                    },
-                    else => unreachable,
-                }
-            }
+        switch (image.pixels) {
+            .grayscale1 => |pixels| for (pixels) |*pixel| {
+                const value = try mapValue(u8, try reader.takeByte(), 1, 1);
+                const alpha = if (header.tuple_type == .mono) 1 else try mapValue(u8, try reader.takeByte(), 1, 1);
+                pixel.value = @intCast(value & alpha);
+            },
+            inline .grayscale8, .grayscale8Alpha, .rgb24, .rgba32 => |pixels| try readSamples(u8, @ptrCast(pixels), header.maxval, reader),
+            inline .grayscale16, .grayscale16Alpha, .rgb48, .rgba64 => |pixels| try readSamples(u16, @ptrCast(pixels), header.maxval, reader),
+            else => unreachable,
         }
         return image;
     }
