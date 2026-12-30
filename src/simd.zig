@@ -41,12 +41,18 @@ pub fn intToFloat(comptime DestinationType: type, source: anytype, comptime leng
     return result;
 }
 
+/// Rounds every value to the nearest one that `DestinationType` holds.
 pub fn floatToInt(comptime DestinationType: type, source: anytype, comptime length: u32) @Vector(length, DestinationType) {
+    const Source = @TypeOf(source);
+    const lowest: Source = @splat(std.math.minInt(DestinationType));
+    const highest: Source = @splat(std.math.maxInt(DestinationType));
+    const rounded = std.math.clamp(@round(source), lowest, highest);
+
     var result: @Vector(length, DestinationType) = @splat(@as(DestinationType, 0));
 
     comptime var index: u32 = 0;
     inline while (index < length) : (index += 1) {
-        result[index] = @trunc(source[index]);
+        result[index] = @trunc(rounded[index]);
     }
 
     return result;

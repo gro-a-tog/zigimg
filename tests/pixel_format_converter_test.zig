@@ -2324,3 +2324,22 @@ test "PixelFormatConverter: convert grayscale8 to indexed2" {
         }
     }
 }
+
+test "PixelFormatConverter: floats out of range become the nearest color" {
+    const gpa = helpers.zigimg_test_allocator;
+    // More than one vector, and a rest that is converted one by one
+    var floats: [19]color.Colorf32 = undefined;
+    for (&floats, 0..) |*pixel, i| pixel.* = switch (i % 3) {
+        0 => .{ .r = 1.5, .g = -0.5, .b = 0.499, .a = 1 },
+        1 => .{ .r = std.math.inf(f32), .g = -std.math.inf(f32), .b = 1e30, .a = 0.999 },
+        else => .{ .r = 0.1, .g = 0.2, .b = 0.3, .a = -1e30 },
+    };
+    const pixels: color.PixelStorage = .{ .float32 = &floats };
+    const converted = try PixelFormatConverter.convert(gpa, &pixels, .rgba32);
+    defer converted.deinit(gpa);
+    for (converted.rgba32, 0..) |pixel, i| try std.testing.expectEqual(switch (i % 3) {
+        0 => color.Rgba32{ .r = 255, .g = 0, .b = 127, .a = 255 },
+        1 => color.Rgba32{ .r = 255, .g = 0, .b = 255, .a = 255 },
+        else => color.Rgba32{ .r = 26, .g = 51, .b = 77, .a = 0 },
+    }, pixel);
+}
